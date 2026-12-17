@@ -18,7 +18,7 @@
 - **Backend:** Python 3.10+, FastAPI, Pydantic v2 + pydantic-settings, OpenAI Python SDK, ReportLab
 - **Frontend:** React 18, TypeScript, Vite 6, self-hosted шрифт Manrope (`@fontsource/manrope`)
 - **PDF:** ReportLab + встроенные шрифты DejaVu Sans (не требуют системных библиотек, работают на Windows/Linux/macOS и в Docker)
-- **AI:** любой OpenAI-совместимый endpoint (OpenAI, шлюзы, локальные модели)
+- **AI:** любой OpenAI-совместимый endpoint (Google Gemini, OpenAI, DeepSeek, OpenRouter, локальные модели)
 
 ## Структура проекта
 
@@ -79,6 +79,35 @@ meeting-notes-to-pdf/
 Проверка готовности: `GET http://localhost:8000/api/ready` (вернёт `200`, если ключ ИИ настроен; `frontend_built` покажет, найден ли фронтенд). `GET /api/health` — liveness-проверка для контейнера.
 
 Остановить: `docker compose down`.
+
+## Провайдеры ИИ
+
+Приложению нужен любой OpenAI-совместимый endpoint `chat/completions`; он задаётся переменными `OPENAI_API_KEY`, `OPENAI_BASE_URL` и `OPENAI_MODEL` в `backend/.env`.
+
+| Провайдер | `OPENAI_BASE_URL` | `OPENAI_MODEL` (пример) |
+|---|---|---|
+| Google Gemini (AI Studio) | `https://generativelanguage.googleapis.com/v1beta/openai/` | `gemini-3.5-flash-lite` |
+| OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` |
+| DeepSeek | `https://api.deepseek.com/v1` | `deepseek-chat` |
+| OpenRouter | `https://openrouter.ai/api/v1` | `openai/gpt-4o-mini` |
+
+### Ключ Google Gemini (AI Studio)
+
+1. Откройте https://aistudio.google.com/apikey и войдите в Google-аккаунт (при первом входе примите условия использования).
+2. Нажмите **Create API key** — AI Studio создаст проект и ключ (для нового аккаунта автоматически, для существующего выберите проект или создайте новый).
+3. Скопируйте ключ и вставьте его в `backend/.env`:
+
+   ```env
+   OPENAI_API_KEY=<ваш ключ>
+   OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+   OPENAI_MODEL=gemini-3.5-flash-lite
+   ```
+
+   `backend/.env` в `.gitignore` и читается только сервером — ключ не попадает в браузер и репозиторий.
+4. Новые ключи (с 28.05.2026) создаются как authorization keys и могут активироваться до минуты: если сразу после создания приходит `401 UNAUTHENTICATED`, подождите ~1 минуту и повторите.
+5. Проверьте готовность: `GET /api/ready` → `200` и `"ai_configured": true`, затем структурируйте пробные заметки в UI.
+
+`gemini-3.5-flash-lite` — самая быстрая и дешёвая модель с минимальным «размышлением», её достаточно для структурирования заметок. Для более сложных случаев можно указать `gemini-4-hydrogen` или `gemini-3.8-flash`; если модель тратит много токенов на reasoning, увеличьте `OPENAI_MAX_OUTPUT_TOKENS` (например, до `16000`), чтобы ответ не обрезался. У Gemini API есть бесплатный тариф с ограничениями по частоте запросов; при нехватке лимитов подключите биллинг в Google Cloud.
 
 ## Локальная разработка
 
@@ -206,7 +235,7 @@ Backend автоматически находит `frontend/dist` и разда�
 | 429 | `rate_limited` | Превышен лимит запросов к API (заголовок `Retry-After`) |
 | 413 | `payload_too_large` | Тело запроса больше `MAX_REQUEST_BYTES` |
 | 503 | `ai_not_configured` | Не задан или placeholder `OPENAI_API_KEY` |
-| 503 | `ai_misconfigured` | Провайдер отклонил ключ / модель не найдена (401/403/404) |
+| 503 | `ai_misconfigured` | Провайдер отклонил ключ (401/403 и 400 с невалидным ключом, например у Gemini) или модель не найдена (404) |
 | 429 | `ai_rate_limited` | Провайдер ИИ ограничил частоту запросов |
 | 504 | `ai_timeout` | Провайдер ИИ не ответил вовремя |
 | 502 | `ai_unreachable` | Нет сетевого соединения с провайдером |
@@ -226,9 +255,9 @@ Backend автоматически находит `frontend/dist` и разда�
 
 | Переменная | По умолчанию | Назначение |
 |---|---|---|
-| `OPENAI_API_KEY` | — | Ключ API провайдера (обязателен для работы ИИ) |
-| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Базовый URL OpenAI-совместимого API |
-| `OPENAI_MODEL` | `gpt-4o-mini` | Модель |
+| `OPENAI_API_KEY` | — | Ключ API провайдера (обязателен для работы ИИ; для Gemini — https://aistudio.google.com/apikey) |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Базовый URL OpenAI-совместимого API (для Gemini — `https://generativelanguage.googleapis.com/v1beta/openai/`) |
+| `OPENAI_MODEL` | `gpt-4o-mini` | Модель (для Gemini — например, `gemini-3.5-flash-lite`) |
 | `OPENAI_TIMEOUT_SECONDS` | `60` | Таймаут запроса к провайдеру (1–600) |
 | `OPENAI_MAX_RETRIES` | `1` | Повторы на уровне HTTP-клиента OpenAI |
 | `OPENAI_MAX_OUTPUT_TOKENS` | `8000` | Лимит токенов ответа |

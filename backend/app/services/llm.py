@@ -62,6 +62,17 @@ _BULLET_PREFIX_RE = re.compile(r"^\s*(?:[-*•–—]+|\d+[.)])\s+")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _SPACES_RE = re.compile(r"\s+")
 _JSON_MODE_ERROR_HINTS = ("response_format", "json_object", "json mode", "json_mode")
+# Some OpenAI-compatible providers (e.g. Gemini) report an invalid or revoked key
+# as HTTP 400 INVALID_ARGUMENT instead of 401, so also inspect the message.
+_AUTH_ERROR_HINTS = (
+    "api key not valid",
+    "api_key_invalid",
+    "please pass a valid api key",
+    "invalid api key",
+    "incorrect api key",
+    "invalid_api_key",
+    "invalid x-api-key",
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -283,6 +294,11 @@ def _looks_like_json_mode_error(exc: openai.BadRequestError) -> bool:
     return any(hint in message for hint in _JSON_MODE_ERROR_HINTS)
 
 
+def _looks_like_auth_error(exc: openai.BadRequestError) -> bool:
+    message = str(getattr(exc, "message", "") or exc).lower()
+    return any(hint in message for hint in _AUTH_ERROR_HINTS)
+
+
 def _message_text(content: Any) -> str:
     if isinstance(content, str):
         return content
@@ -396,7 +412,9 @@ class LLMService:
         if isinstance(exc, AppError):
             return exc
         status_code = getattr(exc, "status_code", None)
-        if isinstance(exc, (openai.AuthenticationError, openai.PermissionDeniedError)):
+        if isinstance(exc, (openai.AuthenticationError, openai.PermissionDeniedError)) or (
+            isinstance(exc, openai.BadRequestError) and _looks_like_auth_error(exc)
+        ):
             logger.error("AI provider rejected credentials (%s, status=%s)", type(exc).__name__, status_code)
             return AppError(
                 503,

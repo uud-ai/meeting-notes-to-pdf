@@ -205,6 +205,22 @@ class TestProviderErrorMapping:
                 "ai_misconfigured",
             ),
             (
+                openai.BadRequestError(
+                    "Please pass a valid API key", response=http_response(400), body=None
+                ),
+                503,
+                "ai_misconfigured",
+            ),
+            (
+                openai.BadRequestError(
+                    "API key not valid. Please pass a valid API key.",
+                    response=http_response(400),
+                    body=None,
+                ),
+                503,
+                "ai_misconfigured",
+            ),
+            (
                 openai.RateLimitError("slow down", response=http_response(429), body=None),
                 429,
                 "ai_rate_limited",
