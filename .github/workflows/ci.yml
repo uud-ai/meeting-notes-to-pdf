@@ -58,7 +58,7 @@ jobs:
         run: npm run build
 
   docker:
-    name: Docker image
+    name: Docker image (build + smoke test)
     runs-on: ubuntu-latest
     needs: [backend, frontend]
     steps:
@@ -71,5 +71,93 @@ jobs:
         with:
           context: .
           push: false
+          load: true
+          tags: meeting-notes-to-pdf:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Smoke-test the container
+        run: |
+          set -euo pipefail
+
+          docker run -d --name app \
+            -p 8000:8000 \
+            -e OPENAI_API_KEY=test-key-not-used \
+            --read-only \
+            --tmpfs /tmp \
+            --health-interval=2s \
+            --health-timeout=2s \
+            --health-start-period=1s \
+            --health-retries=15 \
+            meeting-notes-to-pdf:ci
+
+          cleanup() {
+            status=$?
+            if [ "$status" -ne 0 ]; then
+              echo "::group::Container logs"
+              docker logs app || true
+              echo "::endgroup::"
+            fi
+            docker rm -f app >/dev/null 2>&1 || true
+            exit "$status"
+          }
+          trap cleanup EXIT
+
+          echo "== Wait for the built-in HEALTHCHECK =="
+          for _ in $(seq 1 30); do
+            health=$(docker inspect --format '{{.State.Health.Status}}' app)
+            [ "$health" = "healthy" ] && break
+            sleep 1
+          done
+          test "$health" = "healthy"
+
+          echo "== Image runs as a non-root user =="
+          test "$(docker inspect --format '{{.Config.User}}' app)" = "app"
+          test "$(docker exec app id -u)" != "0"
+
+          echo "== Health endpoint =="
+          curl -fsS http://127.0.0.1:8000/api/health | tee /tmp/health.json
+          jq -e '.status == "ok" and .version == "2.0.0"' /tmp/health.json
+
+          echo "== Readiness endpoint =="
+          curl -fsS http://127.0.0.1:8000/api/ready | tee /tmp/ready.json
+          jq -e '.status == "ready" and .checks.ai_configured and .checks.frontend_built' /tmp/ready.json
+
+          echo "== SPA shell, CSP and security headers =="
+          curl -fsS -D /tmp/index.headers http://127.0.0.1:8000/ -o /tmp/index.html
+          grep -q '<div id="root"></div>' /tmp/index.html
+          ! grep -q 'fonts.googleapis' /tmp/index.html
+          grep -qi '^content-security-policy:.*default-src' /tmp/index.headers
+          ! grep -qi '^content-security-policy:.*cdn.jsdelivr.net' /tmp/index.headers
+          grep -qi '^x-content-type-options: nosniff' /tmp/index.headers
+          grep -qi '^x-frame-options: DENY' /tmp/index.headers
+          grep -qi '^cache-control: no-cache' /tmp/index.headers
+
+          echo "== Hashed assets are immutable and served same-origin =="
+          asset=$(grep -o '/assets/[^"]*\.js' /tmp/index.html | head -n 1)
+          test -n "$asset"
+          curl -fsS -D /tmp/asset.headers "http://127.0.0.1:8000${asset}" -o /dev/null
+          grep -qi '^cache-control: public, max-age=31536000, immutable' /tmp/asset.headers
+
+          echo "== Production disables API docs =="
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/api/docs)" = "404"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/api/unknown)" = "404"
+
+          echo "== PDF export (Cyrillic) =="
+          cat > /tmp/export.json <<'JSON'
+          {"data":{"language":"ru","title":"Проверка Docker","date":"2026-05-14","duration":"45 минут","participants":["Анна","Илья"],"summary":["Всё работает"],"topics":[{"title":"Сборка","notes":"Образ запускается."}],"decisions":["Деплоить"],"action_items":[{"owner":"Илья","task":"Запустить контейнер","due_date":"20 мая","status":"Done"}],"risks_open_questions":[]}}
+          JSON
+          curl -fsS -D /tmp/export.headers -X POST http://127.0.0.1:8000/api/export/pdf \
+            -H 'Content-Type: application/json' --data-binary @/tmp/export.json -o /tmp/export.pdf
+          test "$(head -c 5 /tmp/export.pdf)" = '%PDF-'
+          grep -qi '^content-type: application/pdf' /tmp/export.headers
+          grep -qi '^content-disposition: attachment; filename="meeting-notes_2026-05-14.pdf"' /tmp/export.headers
+          grep -qi '^cache-control: no-store' /tmp/export.headers
+
+          echo "== Request validation errors are structured JSON =="
+          code=$(curl -s -o /tmp/validation.json -w '%{http_code}' -X POST http://127.0.0.1:8000/api/analyze \
+            -H 'Content-Type: application/json' -d '{"notes":"   "}')
+          test "$code" = "422"
+          jq -e '.error.code == "validation_error" and (.error.fields | length) >= 1' /tmp/validation.json
+
+          echo "Container smoke test passed."
