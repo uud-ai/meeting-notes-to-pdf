@@ -377,6 +377,13 @@ class TestCors:
             simple = client.get("/api/health", headers={"Origin": "https://app.example.com"})
             assert simple.headers["access-control-allow-origin"] == "https://app.example.com"
             assert "access-control-allow-credentials" not in simple.headers
+            # Split hosting (GitHub Pages -> Render): the frontend must be able to
+            # read the request id, PDF filename and rate-limit delay cross-origin.
+            exposed = {
+                item.strip().lower()
+                for item in simple.headers["access-control-expose-headers"].split(",")
+            }
+            assert {"x-request-id", "content-disposition", "retry-after"} <= exposed
 
     def test_disallowed_origin_gets_no_cors_headers(
         self, make_settings: Callable[..., Settings]

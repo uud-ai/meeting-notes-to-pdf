@@ -3,6 +3,11 @@ import type { Language, MeetingNotes, Tone } from './types'
 const ANALYZE_TIMEOUT_MS = 180_000
 const EXPORT_TIMEOUT_MS = 60_000
 
+// Empty by default: the backend serves the built SPA from the same origin.
+// For split hosting (GitHub Pages frontend + Render backend) VITE_API_BASE_URL
+// is set at build time to the backend origin.
+const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '')
+
 export interface ApiFieldError {
   field: string
   message: string
@@ -118,7 +123,7 @@ export async function analyzeNotes(
   tone: Tone,
 ): Promise<MeetingNotes> {
   const res = await fetchWithTimeout(
-    '/api/analyze',
+    `${API_BASE}/api/analyze`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -157,7 +162,7 @@ export function filenameFromDisposition(header: string | null, fallbackDate: str
 
 export async function exportPdf(data: MeetingNotes): Promise<{ blob: Blob; filename: string }> {
   const res = await fetchWithTimeout(
-    '/api/export/pdf',
+    `${API_BASE}/api/export/pdf`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/pdf' },

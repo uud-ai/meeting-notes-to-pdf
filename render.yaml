@@ -1,0 +1,32 @@
+# Render Blueprint: the backend (FastAPI) also serves the built SPA, so one
+# Docker web service provides both the API and a same-origin fallback UI.
+#
+# Deploy in the Render dashboard:
+#   https://dashboard.render.com/blueprint/new?repo=https://github.com/uud-ai/meeting-notes-to-pdf
+# Render prompts for OPENAI_API_KEY (sync: false) and generates the public URL.
+services:
+  - type: web
+    name: meeting-notes-to-pdf-api
+    runtime: docker
+    plan: free
+    region: frankfurt
+    branch: master
+    autoDeploy: true
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      # Real Gemini key from https://aistudio.google.com/apikey (entered in Render, never in git)
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_BASE_URL
+        value: https://generativelanguage.googleapis.com/v1beta/openai/
+      - key: OPENAI_MODEL
+        value: gemini-3.5-flash-lite
+      # GitHub Pages origin (project sites are served from https://<user>.github.io)
+      - key: CORS_ORIGINS
+        value: https://uud-ai.github.io
+      - key: WEB_CONCURRENCY
+        value: "1"
