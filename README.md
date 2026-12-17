@@ -1,95 +1,104 @@
 # Meeting Notes → PDF (AI)
 
-Веб-приложение, которое превращает «сырые» заметки со встреч в структурированный документ и экспортирует его в PDF.
+Веб-приложение, которое превращает «сырые» заметки со встреч в структурированный документ и экспортирует его в аккуратный PDF.
 
-## Что делает
-- Принимает заметки (вставка текста или загрузка `.txt`/`.md`).
-- С помощью LLM (OpenAI-совместимый API) извлекает структуру:
-  - название, дата, участники
-  - краткое резюме
-  - обсуждённые темы
-  - принятые решения
-  - задачи / следующие шаги (ответственный, срок, статус)
-  - риски и открытые вопросы
-- Даёт отредактировать результат в UI.
-- Экспортирует аккуратный PDF.
+## Возможности
+
+- Приём заметок: вставка текста или загрузка `.txt` / `.md` (до 512 КБ, поддержка UTF-8, Windows-1251 и UTF-16).
+- Структурирование через любой OpenAI-совместимый API: название, дата, длительность, участники, резюме, темы, решения, задачи (ответственный, срок, статус), риски и открытые вопросы.
+- Выбор языка документа (русский / английский) и тона резюме (деловой, дружелюбный, краткий). Интерфейс полностью локализован на оба языка.
+- Редактирование результата в UI перед экспортом: темы, задачи, статусы, списки.
+- Экспорт в PDF: кириллица и латиница, нумерация страниц, таблица задач, локализованные подписи.
+- Черновик автоматически сохраняется в `localStorage` и восстанавливается после перезагрузки.
+- Структурированные ошибки API с кодами и `request_id`, понятные сообщения в UI, таймауты запросов.
+- Защита от злоупотреблений: лимиты запросов на IP, ограничение размера тела запроса, security-заголовки и CSP.
 
 ## Стек
-- **Backend:** Python, FastAPI, Pydantic, Jinja2, WeasyPrint
-- **Frontend:** React + Vite + TypeScript
-- **AI:** любой OpenAI-совместимый endpoint (OpenAI, Azure OpenAI-compatible gateway, локальные шлюзы и т.п.)
+
+- **Backend:** Python 3.10+, FastAPI, Pydantic v2 + pydantic-settings, OpenAI Python SDK, ReportLab
+- **Frontend:** React 18, TypeScript, Vite 6, self-hosted шрифт Manrope (`@fontsource/manrope`)
+- **PDF:** ReportLab + встроенные шрифты DejaVu Sans (не требуют системных библиотек, работают на Windows/Linux/macOS и в Docker)
+- **AI:** любой OpenAI-совместимый endpoint (OpenAI, шлюзы, локальные модели)
 
 ## Структура проекта
+
 ```text
 meeting-notes-to-pdf/
   backend/
     app/
-      main.py              # FastAPI app и эндпоинты
-      schemas.py           # Pydantic-схемы
+      main.py              # FastAPI app, роуты, SPA, обработчики ошибок
+      config.py            # Настройки (env + backend/.env)
+      schemas.py           # Pydantic-схемы, лимиты, нормализация
+      errors.py            # AppError и формат ошибок
+      middleware.py        # Request-ID, security-заголовки, лимит тела, 500 JSON
+      ratelimit.py         # Sliding-window rate limiter
       services/
-        llm.py             # Обработка заметок через LLM
-        pdf.py             # Рендер HTML -> PDF
-      templates/
-        meeting.html       # Шаблон PDF
-      static/
-        styles.css         # Стили PDF
-    requirements.txt
+        llm.py             # Запрос к LLM, ретраи, нормализация, маппинг ошибок
+        pdf.py             # Генерация PDF (ReportLab)
+      static/fonts/        # DejaVu Sans (TTF) + лицензия
+    tests/                 # pytest: API, LLM, PDF, схемы, rate limit
+    requirements.txt       # runtime-зависимости (закреплённые версии)
+    requirements-dev.txt   # + pytest, httpx, pypdf, ruff
+    pyproject.toml         # Конфигурация pytest и ruff
     .env.example
   frontend/
+    public/favicon.svg
     src/
       App.tsx              # UI
-      api.ts               # Запросы к backend
-      types.ts
+      api.ts               # HTTP-клиент, ApiError, таймауты
+      i18n.ts              # Переводы RU/EN и сообщения об ошибках
+      types.ts             # Типы данных
+      ErrorBoundary.tsx    # Fallback при ошибке рендера
       styles.css
+    index.html
     package.json
     vite.config.ts
+  Dockerfile               # Multi-stage: сборка фронтенда + Python runtime
+  docker-compose.yml
+  .github/workflows/ci.yml # Lint, тесты, сборка фронтенда и Docker-образа
   README.md
 ```
 
-## Требования
-- Python 3.10+ (рекомендуется 3.11)
-- Node.js 18+ (рекомендуется 20+)
-- Ключ/доступ к OpenAI-совместимому API
+## Быстрый старт (Docker, рекомендуется)
 
-> **Примечание по WeasyPrint (Windows):** WeasyPrint использует системные библиотеки (Pango/Cairo). На Windows чаще всего самый простой путь — установить GTK runtime для WeasyPrint. См. официальную инструкцию: https://doc.courtbouillon.org/weasyprint/stable/first_steps.html#windows  
-> Если WeasyPrint не установлен корректно, backend запустится, но экспорт PDF вернёт ошибку с деталями.
+1. Создайте файл окружения и укажите ключ:
 
-## Настройка и запуск
+   ```powershell
+   Copy-Item backend\.env.example backend\.env
+   # откройте backend\.env и заполните OPENAI_API_KEY
+   ```
 
-### 1. Backend
-Откройте терминал в папке `backend`:
+2. Соберите и запустите:
+
+   ```bash
+   docker compose up --build -d
+   ```
+
+3. Откройте http://localhost:8000 — backend отдаёт собранный фронтенд и API с одного origin.
+
+Проверка готовности: `GET http://localhost:8000/api/ready` (вернёт `200`, если ключ ИИ настроен; `frontend_built` покажет, найден ли фронтенд). `GET /api/health` — liveness-проверка для контейнера.
+
+Остановить: `docker compose down`.
+
+## Локальная разработка
+
+Требования: Python 3.10+ (проверено на 3.14), Node.js 20+ (проверено на 22/26).
+
+### Backend
 
 ```powershell
 cd backend
 python -m venv .venv
-.\.venv\Scripts\activate
-pip install -r requirements.txt
-```
-
-Создайте файл `backend/.env` на основе примера:
-
-```powershell
-Copy-Item .env.example .env
-```
-
-Заполните `.env`:
-
-```env
-OPENAI_API_KEY=your_api_key_here
-OPENAI_BASE_URL=https://api.openai.com/v1
-OPENAI_MODEL=gpt-4o-mini
-FRONTEND_ORIGIN=http://localhost:5173
-```
-
-Запустите backend:
-
-```powershell
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements-dev.txt
+Copy-Item .env.example .env   # заполните OPENAI_API_KEY
 uvicorn app.main:app --reload --port 8000
 ```
 
-Проверка: http://127.0.0.1:8000/api/health
+Проверка: http://127.0.0.1:8000/api/health и http://127.0.0.1:8000/api/docs (в режиме разработки).
 
-### 2. Frontend
+### Frontend
+
 Во втором терминале:
 
 ```powershell
@@ -98,45 +107,174 @@ npm install
 npm run dev
 ```
 
-Откройте в браузере: http://localhost:5173
+Откройте http://localhost:5173. Vite проксирует `/api/*` на `http://127.0.0.1:8000`.
 
-Vite проксирует запросы `/api/*` на backend (`http://127.0.0.1:8000`).
+### Один сервер без Docker
+
+```powershell
+cd frontend
+npm run build          # создаст frontend/dist
+cd ..\backend
+uvicorn app.main:app --port 8000
+```
+
+Backend автоматически находит `frontend/dist` и раздаёт SPA (с fallback на `index.html`, кроме `/api/*` и отсутствующих файлов). Путь можно переопределить переменной `FRONTEND_DIST`.
 
 ## Как пользоваться
-1. Вставьте заметки со встречи (или загрузите `.txt`/`.md`).
-2. Нажмите **«Структурировать с ИИ»**.
-3. Проверьте и при необходимости отредактируйте поля (особенно action items).
+
+1. Вставьте заметки со встречи или загрузите `.txt`/`.md`.
+2. Выберите язык документа и тон резюме, нажмите **«Структурировать с ИИ»**.
+3. Проверьте и при необходимости отредактируйте поля (особенно задачи).
 4. Нажмите **«Скачать PDF»**.
 
-## API (backend)
-- `GET /api/health` — проверка статуса
-- `POST /api/analyze` — структурирование заметок
-  ```json
-  {
-    "notes": "текст заметок...",
+## API
+
+Все ответы с ошибками имеют единый формат:
+
+```json
+{
+  "error": {
+    "code": "validation_error",
+    "message": "Request validation failed.",
+    "request_id": "a1b2c3d4e5f60718",
+    "fields": [{ "field": "notes", "message": "String should have at most 60000 characters" }]
+  }
+}
+```
+
+`X-Request-ID` можно передать в запросе (будет возвращён в ответе и в теле ошибки) или получить сгенерированный в ответе.
+
+### Эндпоинты
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| `GET` | `/api/health` | Liveness: `{"status": "ok", "version": "2.0.0"}` |
+| `GET` | `/api/ready` | Readiness: `200` если настроен ИИ, иначе `503`; поле `checks` содержит `ai_configured` и `frontend_built` |
+| `POST` | `/api/analyze` | Структурирование заметок через LLM |
+| `POST` | `/api/export/pdf` | Генерация PDF из структурированных данных |
+| `GET` | `/api/docs` | Swagger UI (в development; в production отключён по умолчанию) |
+| `GET` | `/api/openapi.json` | OpenAPI-схема (там же, где docs) |
+
+#### `POST /api/analyze`
+
+```json
+{
+  "notes": "текст заметок (1–60 000 символов)",
+  "language": "ru",
+  "tone": "professional"
+}
+```
+
+`language`: `ru` | `en` (значения вида `ru-RU` нормализуются). `tone`: `professional` | `friendly` | `concise`.
+
+Ответ `200`:
+
+```json
+{
+  "data": {
     "language": "ru",
-    "tone": "professional"
+    "title": "Запуск пилота мобильного приложения",
+    "date": "2026-05-14",
+    "duration": "45 минут",
+    "participants": ["Анна (продукт)", "Илья (разработка)"],
+    "summary": ["Бэкенд почти готов"],
+    "topics": [{ "title": "Готовность MVP", "notes": "Осталось подключить оплату." }],
+    "decisions": ["Запустить пилот 25 мая"],
+    "action_items": [
+      { "owner": "Илья", "task": "Подключить оплату", "due_date": "20 мая", "status": "In progress" }
+    ],
+    "risks_open_questions": ["Задержка интеграции оплаты может сдвинуть запуск"]
   }
-  ```
-- `POST /api/export/pdf` — генерация PDF из структурированных данных
-  ```json
-  {
-    "data": { "...MeetingNotes..." }
-  }
-  ```
+}
+```
+
+Статусы задач нормализуются к `Open` / `In progress` / `Done` (понимаются также `open`, `in_progress`, `в работе`, `done`, `completed`, `выполнено` и т.п.). Ответ модели очищается от лишних полей, дубликатов и чрезмерно длинных значений.
+
+#### `POST /api/export/pdf`
+
+```json
+{ "data": { "...MeetingNotes..." } }
+```
+
+Ответ `200`: `application/pdf`, `Content-Disposition: attachment; filename="meeting-notes_YYYY-MM-DD.pdf"` (имя всегда ASCII), `Cache-Control: no-store`.
+
+### Коды ошибок
+
+| HTTP | `code` | Когда возникает |
+|---|---|---|
+| 422 | `validation_error` | Некорректный JSON или поля (в `fields` — список проблем) |
+| 429 | `rate_limited` | Превышен лимит запросов к API (заголовок `Retry-After`) |
+| 413 | `payload_too_large` | Тело запроса больше `MAX_REQUEST_BYTES` |
+| 503 | `ai_not_configured` | Не задан или placeholder `OPENAI_API_KEY` |
+| 503 | `ai_misconfigured` | Провайдер отклонил ключ / модель не найдена (401/403/404) |
+| 429 | `ai_rate_limited` | Провайдер ИИ ограничил частоту запросов |
+| 504 | `ai_timeout` | Провайдер ИИ не ответил вовремя |
+| 502 | `ai_unreachable` | Нет сетевого соединения с провайдером |
+| 502 | `ai_bad_request` | Провайдер отклонил запрос (например, превышен контекст) |
+| 502 | `ai_invalid_response` | Модель вернула невалидный JSON/структуру после повторной попытки |
+| 422 | `ai_content_filtered` | Запрос отклонён content-filter провайдера |
+| 502 | `ai_upstream_error` | Прочие 5xx/ошибки статуса провайдера |
+| 502 | `ai_error` | Непредвиденная ошибка обработки |
+| 500 | `pdf_error` | Ошибка генерации PDF |
+| 404 | `not_found` | Неизвестный API-маршрут или отсутствующий статический файл |
+| 405 | `method_not_allowed` | Неподдерживаемый метод |
+| 500 | `internal_error` | Необработанное исключение (детали не утекают клиенту, пишутся в лог) |
 
 ## Конфигурация
-Переменные окружения (`backend/.env`):
 
-| Переменная | Назначение | Пример |
+Переменные окружения читаются из окружения и `backend/.env` (см. `backend/.env.example`).
+
+| Переменная | По умолчанию | Назначение |
 |---|---|---|
-| `OPENAI_API_KEY` | Ключ API (обязательно) | `sk-...` |
-| `OPENAI_BASE_URL` | Базовый URL OpenAI-совместимого API | `https://api.openai.com/v1` |
-| `OPENAI_MODEL` | Модель | `gpt-4o-mini` |
-| `FRONTEND_ORIGIN` | Origin фронтенда для CORS | `http://localhost:5173` |
+| `OPENAI_API_KEY` | — | Ключ API провайдера (обязателен для работы ИИ) |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Базовый URL OpenAI-совместимого API |
+| `OPENAI_MODEL` | `gpt-4o-mini` | Модель |
+| `OPENAI_TIMEOUT_SECONDS` | `60` | Таймаут запроса к провайдеру (1–600) |
+| `OPENAI_MAX_RETRIES` | `1` | Повторы на уровне HTTP-клиента OpenAI |
+| `OPENAI_MAX_OUTPUT_TOKENS` | `8000` | Лимит токенов ответа |
+| `OPENAI_TEMPERATURE` | `0.2` | Температура (0–2) |
+| `OPENAI_JSON_MODE` | `true` | Использовать `response_format={"type":"json_object"}`; при отказе провайдера автоматически отключается |
+| `OPENAI_TOKEN_PARAM` | `max_tokens` | `max_tokens` или `max_completion_tokens` (для моделей, требующих второй вариант) |
+| `ENVIRONMENT` | `development` | `development` / `production` / `test` |
+| `LOG_LEVEL` | `INFO` | Уровень логирования |
+| `ENABLE_DOCS` | авто | `/api/docs`: включено вне production, выключено в production; можно задать `true`/`false` явно |
+| `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Разрешённые origin через запятую (нужно только при раздельном хостинге; пустое значение отключает CORS) |
+| `FRONTEND_ORIGIN` | — | Устаревшее; добавляется к `CORS_ORIGINS` |
+| `RATE_LIMIT_ANALYZE_PER_MINUTE` | `10` | Лимит `/api/analyze` на IP в минуту (`0` — отключить) |
+| `RATE_LIMIT_EXPORT_PER_MINUTE` | `30` | Лимит `/api/export/pdf` на IP в минуту (`0` — отключить) |
+| `MAX_REQUEST_BYTES` | `2000000` | Максимальный размер тела запроса |
+| `FRONTEND_DIST` | `frontend/dist` | Путь к собранному фронтенду (в Docker — `/app/frontend_dist`) |
+| `PORT` | `8000` | Порт uvicorn в Docker-образе |
+| `WEB_CONCURRENCY` | `1` | Число worker-процессов uvicorn в Docker-образе |
+| `FORWARDED_ALLOW_IPS` | `*` | Каким прокси доверять заголовки `X-Forwarded-*` в Docker-образе |
 
-## Замечания
-- Ключ API используется только на backend и не передаётся в браузер.
-- Если модель вернёт невалидный JSON, backend делает одну повторную попытку с уточняющей инструкцией.
-- Для кириллицы в PDF используется шрифт семейства DejaVu/Noto/Arial (системный fallback).
-- Ввод ограничен 60 000 символов за запрос (можно изменить в `schemas.py` / `main.py`).
+## Тесты и линтер
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m ruff check .
+.\.venv\Scripts\python.exe -m pytest
+```
+
+Тесты не обращаются к реальному LLM: клиент подменяется фейками, проверяются ретраи, fallback JSON-режима, маппинг ошибок провайдера, нормализация, PDF (кириллица, экранирование разметки, многостраничность, имя файла), валидация, rate limit, security-заголовки, CORS, SPA и защита от path traversal.
+
+```powershell
+cd frontend
+npm run typecheck
+npm run build
+```
+
+CI (`.github/workflows/ci.yml`) запускает `ruff`, `pytest`, `tsc`, сборку фронтенда и сборку Docker-образа.
+
+## Заметки для продакшена
+
+- **Один origin.** В продакшене backend раздаёт собранный фронтенд и API с одного домена; CORS для этого не нужен. Если фронтенд хостится отдельно, задайте `CORS_ORIGINS`.
+- **Обратный прокси и HTTPS.** Ставьте приложение за nginx/Caddy/Traefik с TLS. Uvicorn в образе запущен с `--proxy-headers`, поэтому `X-Forwarded-Proto: https` включает HSTS. Ограничьте `FORWARDED_ALLOW_IPS` адресами вашего прокси, если контейнер доступен не только ему.
+- **Rate limiting.** Встроенный лимитер хранит счётчики в памяти процесса. Он защищает от случайных всплесков, но при нескольких репликах или `WEB_CONCURRENCY > 1` лимиты умножаются на число процессов. Для строгой защиты используйте лимиты на уровне reverse proxy / API gateway.
+- **Секреты.** `OPENAI_API_KEY` используется только на сервере и никогда не попадает в браузер. Не коммитьте `backend/.env`.
+- **Health-check.** Liveness — `/api/health` (используется в `HEALTHCHECK` образа). Readiness — `/api/ready`: возвращает `503`, пока не настроен ключ ИИ, поэтому не стоит вешать на него рестарт контейнера.
+- **Заголовки безопасности.** Все ответы получают `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`. SPA отдаётся со строгим `Content-Security-Policy` без внешних источников (шрифты и скрипты — только с собственного origin). Исключение — `/api/docs` (Swagger UI), которому разрешены ассеты jsDelivr; в production документация по умолчанию отключена.
+- **Ограничения ввода.** 60 000 символов на заметки, 2 МБ на тело запроса (настраивается), 512 КБ на загружаемый файл в UI; списки и длины полей ограничены в `schemas.py` и обрезаются при нормализации ответа LLM.
+- **Надёжность LLM.** Невалидный JSON или обрезанный ответ (`finish_reason=length`) приводят к одной повторной попытке с уточняющей инструкцией; заметки передаются модели как недоверенные данные с защитой от prompt injection. Если провайдер не поддерживает `response_format=json_object`, сервис автоматически переключается на обычный режим и запоминает это.
+- **PDF без системных зависимостей.** Шрифты DejaVu Sans лежат в `backend/app/static/fonts`, поэтому генерация работает одинаково на Windows, Linux и в slim-образе Docker. Пользовательский текст экранируется перед вставкой в разметку.
+- **Логи.** Каждый запрос логируется с методом, путём, статусом, длительностью и `request_id`; текст исключений и секреты клиенту не возвращаются.

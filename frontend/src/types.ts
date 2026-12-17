@@ -1,8 +1,18 @@
+export type Language = 'ru' | 'en'
+
+export type Tone = 'professional' | 'friendly' | 'concise'
+
+export type ActionStatus = 'Open' | 'In progress' | 'Done'
+
+export const ACTION_STATUSES: ActionStatus[] = ['Open', 'In progress', 'Done']
+
+export const MAX_NOTES_CHARS = 60_000
+
 export interface ActionItem {
   owner: string
   task: string
   due_date: string
-  status: string
+  status: ActionStatus
 }
 
 export interface Topic {
@@ -11,6 +21,7 @@ export interface Topic {
 }
 
 export interface MeetingNotes {
+  language: Language
   title: string
   date: string
   duration: string
@@ -22,7 +33,8 @@ export interface MeetingNotes {
   risks_open_questions: string[]
 }
 
-export const emptyMeeting = (): MeetingNotes => ({
+export const emptyMeeting = (language: Language = 'ru'): MeetingNotes => ({
+  language,
   title: '',
   date: '',
   duration: '',

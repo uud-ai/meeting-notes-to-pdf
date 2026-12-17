@@ -8,6 +8,13 @@ __pycache__/
 venv/
 .env
 
+# Test / lint caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
 # Node
 node_modules/
 dist/

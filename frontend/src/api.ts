@@ -1,44 +1,177 @@
-import type { MeetingNotes } from './types'
+import type { Language, MeetingNotes, Tone } from './types'
 
-async function handleResponse<T>(res: Response): Promise<T> {
-  if (!res.ok) {
-    let detail = `Ошибка запроса (${res.status})`
-    try {
-      const body = await res.json()
-      if (body && typeof body.detail === 'string') detail = body.detail
-    } catch {
-      // ignore json parse errors
-    }
-    throw new Error(detail)
-  }
-  return res.json() as Promise<T>
+const ANALYZE_TIMEOUT_MS = 180_000
+const EXPORT_TIMEOUT_MS = 60_000
+
+export interface ApiFieldError {
+  field: string
+  message: string
 }
 
-export async function analyzeNotes(notes: string, language: string): Promise<MeetingNotes> {
-  const res = await fetch('/api/analyze', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ notes, language, tone: 'professional' }),
-  })
-  const data = await handleResponse<{ data: MeetingNotes }>(res)
-  return data.data
+export class ApiError extends Error {
+  readonly code: string
+  readonly status: number | null
+  readonly requestId?: string
+  readonly fields?: ApiFieldError[]
+  readonly retryAfter?: number
+
+  constructor(options: {
+    code: string
+    status?: number | null
+    message?: string
+    requestId?: string
+    fields?: ApiFieldError[]
+    retryAfter?: number
+  }) {
+    super(options.message || options.code)
+    this.name = 'ApiError'
+    this.code = options.code
+    this.status = options.status ?? null
+    this.requestId = options.requestId
+    this.fields = options.fields
+    this.retryAfter = options.retryAfter
+  }
 }
 
-export async function exportPdf(data: MeetingNotes): Promise<Blob> {
-  const res = await fetch('/api/export/pdf', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ data }),
-  })
-  if (!res.ok) {
-    let detail = `Ошибка экспорта (${res.status})`
-    try {
-      const body = await res.json()
-      if (body && typeof body.detail === 'string') detail = body.detail
-    } catch {
-      // ignore
-    }
-    throw new Error(detail)
+interface ErrorEnvelope {
+  error?: {
+    code?: unknown
+    message?: unknown
+    request_id?: unknown
+    fields?: unknown
   }
-  return res.blob()
+}
+
+function fallbackCodeForStatus(status: number): string {
+  if (status === 413) return 'payload_too_large'
+  if (status === 429) return 'rate_limited'
+  if (status === 404) return 'not_found'
+  if (status >= 500) return 'internal_error'
+  return 'unknown'
+}
+
+function parseRetryAfter(value: string | null): number | undefined {
+  if (!value) return undefined
+  const seconds = Number.parseInt(value, 10)
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
+}
+
+async function errorFromResponse(res: Response): Promise<ApiError> {
+  const headerRequestId = res.headers.get('x-request-id') || undefined
+  const retryAfter = parseRetryAfter(res.headers.get('retry-after'))
+  let body: ErrorEnvelope | null = null
+  try {
+    body = (await res.json()) as ErrorEnvelope
+  } catch {
+    body = null
+  }
+  const error = body && typeof body === 'object' ? body.error : undefined
+  if (error && typeof error === 'object') {
+    const code = typeof error.code === 'string' && error.code ? error.code : fallbackCodeForStatus(res.status)
+    const requestId = typeof error.request_id === 'string' ? error.request_id : headerRequestId
+    const fields = Array.isArray(error.fields)
+      ? error.fields
+          .filter(
+            (item): item is ApiFieldError =>
+              typeof item === 'object' &&
+              item !== null &&
+              typeof (item as ApiFieldError).field === 'string' &&
+              typeof (item as ApiFieldError).message === 'string',
+          )
+          .map((item) => ({ field: item.field, message: item.message }))
+      : undefined
+    return new ApiError({
+      code,
+      status: res.status,
+      message: typeof error.message === 'string' ? error.message : undefined,
+      requestId,
+      fields: fields && fields.length > 0 ? fields : undefined,
+      retryAfter,
+    })
+  }
+  return new ApiError({
+    code: fallbackCodeForStatus(res.status),
+    status: res.status,
+    requestId: headerRequestId,
+    retryAfter,
+  })
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await fetch(url, { ...init, signal: controller.signal })
+  } catch (error: unknown) {
+    if (controller.signal.aborted) {
+      throw new ApiError({ code: 'timeout', message: 'Request timed out' })
+    }
+    throw new ApiError({ code: 'network', message: error instanceof Error ? error.message : undefined })
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
+export async function analyzeNotes(
+  notes: string,
+  language: Language,
+  tone: Tone,
+): Promise<MeetingNotes> {
+  const res = await fetchWithTimeout(
+    '/api/analyze',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ notes, language, tone }),
+    },
+    ANALYZE_TIMEOUT_MS,
+  )
+  if (!res.ok) throw await errorFromResponse(res)
+  try {
+    const body = (await res.json()) as { data?: MeetingNotes }
+    if (!body || typeof body !== 'object' || !body.data || typeof body.data !== 'object') {
+      throw new ApiError({ code: 'ai_invalid_response', status: res.status })
+    }
+    return body.data
+  } catch (error: unknown) {
+    if (error instanceof ApiError) throw error
+    throw new ApiError({ code: 'ai_invalid_response', status: res.status })
+  }
+}
+
+export function filenameFromDisposition(header: string | null, fallbackDate: string): string {
+  const fallback = `meeting-notes_${fallbackDate || new Date().toISOString().slice(0, 10)}.pdf`
+  if (!header) return fallback
+  const match = /filename\*?=(?:UTF-8''|")?([^";]+)"?/i.exec(header)
+  if (!match) return fallback
+  let name = match[1].trim()
+  try {
+    name = decodeURIComponent(name)
+  } catch {
+    // keep the raw value if it is not valid percent-encoding
+  }
+  name = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').trim()
+  if (!name.toLowerCase().endsWith('.pdf')) return fallback
+  return name
+}
+
+export async function exportPdf(data: MeetingNotes): Promise<{ blob: Blob; filename: string }> {
+  const res = await fetchWithTimeout(
+    '/api/export/pdf',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/pdf' },
+      body: JSON.stringify({ data }),
+    },
+    EXPORT_TIMEOUT_MS,
+  )
+  if (!res.ok) throw await errorFromResponse(res)
+  let blob: Blob
+  try {
+    blob = await res.blob()
+  } catch {
+    throw new ApiError({ code: 'pdf_error', status: res.status })
+  }
+  const filename = filenameFromDisposition(res.headers.get('content-disposition'), data.date)
+  return { blob, filename }
 }

@@ -1,0 +1,30 @@
+# Version control / CI
+.git
+.gitignore
+.github
+
+# Python
+backend/.venv
+backend/venv
+backend/.env
+backend/tests
+backend/pyproject.toml
+backend/requirements-dev.txt
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
+
+# Node / frontend build output (rebuilt inside the image)
+frontend/node_modules
+frontend/dist
+frontend/.vite
+**/*.log
+
+# Docs / editor / OS
+README.md
+.idea
+.vscode
+.DS_Store
+Thumbs.db

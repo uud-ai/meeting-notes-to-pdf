@@ -1,0 +1,18 @@
+services:
+  app:
+    build:
+      context: .
+    image: meeting-notes-to-pdf:latest
+    ports:
+      - "8000:8000"
+    # Copy backend/.env.example to backend/.env and fill in OPENAI_API_KEY.
+    # The service still starts without the file, but AI requests will return 503
+    # until the key is configured.
+    env_file:
+      - path: backend/.env
+        required: false
+    environment:
+      ENVIRONMENT: production
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
