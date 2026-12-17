@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <title>{{ meeting.title }}</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="doc-header">
+    <div class="doc-badge">Meeting Notes</div>
+    <h1 class="doc-title">{{ meeting.title or "Meeting Notes" }}</h1>
+    <div class="meta-grid">
+      <div class="meta-item">
+        <span class="meta-label">Дата</span>
+        <span class="meta-value">{{ meeting.date or "—" }}</span>
+      </div>
+      <div class="meta-item">
+        <span class="meta-label">Длительность</span>
+        <span class="meta-value">{{ meeting.duration or "—" }}</span>
+      </div>
+      <div class="meta-item meta-wide">
+        <span class="meta-label">Участники</span>
+        <span class="meta-value">
+          {% if meeting.participants and meeting.participants|length > 0 %}
+            {{ meeting.participants | join(", ") }}
+          {% else %}
+            —
+          {% endif %}
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <section class="section">
+    <h2 class="section-title"><span class="section-num">1</span>Краткое резюме</h2>
+    {% if meeting.summary and meeting.summary|length > 0 %}
+      <ul class="bullet-list">
+        {% for item in meeting.summary %}
+          {% if item and item.strip() %}
+            <li>{{ item }}</li>
+          {% endif %}
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="muted">Нет данных.</p>
+    {% endif %}
+  </section>
+
+  <section class="section">
+    <h2 class="section-title"><span class="section-num">2</span>Обсуждённые темы</h2>
+    {% if meeting.topics and meeting.topics|length > 0 %}
+      <div class="topics">
+        {% for t in meeting.topics %}
+          <div class="topic-card">
+            <div class="topic-title">{{ t.title or ("Тема " ~ loop.index) }}</div>
+            {% if t.notes %}
+              <div class="topic-notes">{{ t.notes }}</div>
+            {% endif %}
+          </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <p class="muted">Нет данных.</p>
+    {% endif %}
+  </section>
+
+  <section class="section">
+    <h2 class="section-title"><span class="section-num">3</span>Принятые решения</h2>
+    {% if meeting.decisions and meeting.decisions|length > 0 %}
+      <ul class="bullet-list decisions">
+        {% for d in meeting.decisions %}
+          {% if d and d.strip() %}
+            <li>{{ d }}</li>
+          {% endif %}
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="muted">Решения не зафиксированы.</p>
+    {% endif %}
+  </section>
+
+  <section class="section">
+    <h2 class="section-title"><span class="section-num">4</span>Задачи и следующие шаги</h2>
+    {% if meeting.action_items and meeting.action_items|length > 0 %}
+      <table class="action-table">
+        <thead>
+          <tr>
+            <th class="col-num">#</th>
+            <th class="col-task">Задача</th>
+            <th class="col-owner">Ответственный</th>
+            <th class="col-due">Срок</th>
+            <th class="col-status">Статус</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for a in meeting.action_items %}
+            <tr>
+              <td class="col-num">{{ loop.index }}</td>
+              <td class="col-task">{{ a.task or "—" }}</td>
+              <td class="col-owner">{{ a.owner or "—" }}</td>
+              <td class="col-due">{{ a.due_date or "—" }}</td>
+              <td class="col-status"><span class="status-pill">{{ a.status or "Open" }}</span></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p class="muted">Задачи не зафиксированы.</p>
+    {% endif %}
+  </section>
+
+  <section class="section">
+    <h2 class="section-title"><span class="section-num">5</span>Риски и открытые вопросы</h2>
+    {% if meeting.risks_open_questions and meeting.risks_open_questions|length > 0 %}
+      <ul class="bullet-list risks">
+        {% for r in meeting.risks_open_questions %}
+          {% if r and r.strip() %}
+            <li>{{ r }}</li>
+          {% endif %}
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="muted">Нет данных.</p>
+    {% endif %}
+  </section>
+
+  <footer class="doc-footer">
+    <span>Сгенерировано автоматически</span>
+    <span class="footer-right">{{ generated_at }}</span>
+  </footer>
+</body>
+</html>
