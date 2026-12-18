@@ -169,28 +169,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health() -> dict[str, str]:
         return {"status": "ok", "version": settings.app_version}
 
-    @app.get("/api/_diag", include_in_schema=False)
-    def diag(request: Request) -> dict[str, Any]:
-        headers = request.headers
-        return {
-            "client": request.client.host if request.client else None,
-            "scheme": request.url.scheme,
-            "header_names": sorted(headers.keys()),
-            "candidates": {
-                name: headers.get(name)
-                for name in (
-                    "cf-connecting-ip",
-                    "cf-connecting-ipv6",
-                    "true-client-ip",
-                    "x-real-ip",
-                    "x-forwarded-for",
-                    "x-forwarded-proto",
-                    "forwarded",
-                    "cf-ray",
-                )
-            },
-        }
-
     @app.get("/api/ready", tags=["system"])
     def ready() -> JSONResponse:
         checks = {
