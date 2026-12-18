@@ -76,13 +76,19 @@ def _header_values(scope: Scope, name: bytes) -> list[str]:
 
 
 def _forwarded_client_ip(scope: Scope) -> str | None:
-    """Returns the rightmost valid X-Forwarded-For entry.
+    """Returns the real client IP supplied by the trusted edge proxy.
 
-    Hosting proxies append the address they received the connection from, so
-    the last entry is the one the proxy observed. Earlier entries are supplied
-    by the client and must not be trusted (otherwise rotating a forged header
-    bypasses per-IP rate limits).
+    Cloudflare (used by Render) sets ``CF-Connecting-IP`` to the address it
+    observed and overwrites client-supplied values, so it takes precedence.
+    Other reverse proxies (nginx/Caddy/Traefik) append the peer address to
+    ``X-Forwarded-For``; only its rightmost entry was written by the proxy.
+    Earlier XFF entries are client-controlled and must never be trusted.
     """
+    cf_values = _header_values(scope, b"cf-connecting-ip")
+    if cf_values:
+        candidate = _parse_forwarded_ip(cf_values[-1].split(",")[-1])
+        if candidate is not None:
+            return candidate
     values = _header_values(scope, b"x-forwarded-for")
     if not values:
         return None

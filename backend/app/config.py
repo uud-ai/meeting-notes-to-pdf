@@ -45,9 +45,10 @@ class Settings(BaseSettings):
     # Legacy single-origin setting kept for backwards compatibility
     frontend_origin: str = ""
 
-    # Trust the last X-Forwarded-For entry (appended by the hosting proxy) as
-    # the client IP. Keep enabled behind Render/Docker/nginx; disable it when
-    # the app is exposed directly to the internet without a reverse proxy.
+    # Trust edge proxy headers: CF-Connecting-IP (Cloudflare/Render) or the
+    # rightmost X-Forwarded-For entry (nginx/Caddy/Traefik) for the client IP,
+    # and X-Forwarded-Proto for the scheme. Keep enabled behind a proxy; disable
+    # it when the app is exposed directly to the internet.
     trust_proxy_headers: bool = True
 
     # Abuse protection

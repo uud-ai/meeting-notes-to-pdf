@@ -275,7 +275,7 @@ Backend автоматически находит `frontend/dist` и разда�
 | `FRONTEND_DIST` | `frontend/dist` | Путь к собранному фронтенду (в Docker — `/app/frontend_dist`) |
 | `PORT` | `8000` | Порт uvicorn в Docker-образе |
 | `WEB_CONCURRENCY` | `1` | Число worker-процессов uvicorn в Docker-образе |
-| `TRUST_PROXY_HEADERS` | `true` | Брать IP клиента из последнего значения `X-Forwarded-For` и схему из `X-Forwarded-Proto` (за прокси Render/Docker/nginx). Отключите, если приложение доступно напрямую |
+| `TRUST_PROXY_HEADERS` | `true` | Брать IP клиента из `CF-Connecting-IP` (Cloudflare/Render) или последнего значения `X-Forwarded-For` (nginx/Caddy/Traefik), а схему — из `X-Forwarded-Proto`. Отключите, если приложение доступно напрямую |
 
 ## Тесты и линтер
 
@@ -298,7 +298,7 @@ CI (`.github/workflows/ci.yml`) запускает `ruff`, `pytest`, `tsc`, сб
 ## Заметки для продакшена
 
 - **Один origin.** В продакшене backend раздаёт собранный фронтенд и API с одного домена; CORS для этого не нужен. Если фронтенд хостится отдельно, задайте `CORS_ORIGINS`.
-- **Обратный прокси и HTTPS.** Ставьте приложение за nginx/Caddy/Traefik с TLS (или Render). Заголовки `X-Forwarded-*` обрабатываются в приложении: IP клиента для rate limit берётся из последнего (добавленного прокси) значения `X-Forwarded-For`, поэтому подмена начала цепочки не обходит лимит; `X-Forwarded-Proto: https` включает HSTS. Если контейнер доступен напрямую, без прокси, установите `TRUST_PROXY_HEADERS=false`.
+- **Обратный прокси и HTTPS.** Ставьте приложение за nginx/Caddy/Traefik с TLS (или Render). Заголовки прокси обрабатываются в приложении: IP клиента для rate limit берётся из `CF-Connecting-IP` (Cloudflare/Render) или последнего (добавленного прокси) значения `X-Forwarded-For`, поэтому подмена заголовка клиентом не обходит лимит; `X-Forwarded-Proto: https` включает HSTS. Если контейнер доступен напрямую, без прокси, установите `TRUST_PROXY_HEADERS=false`.
 - **Rate limiting.** Встроенный лимитер хранит счётчики в памяти процесса. Он защищает от случайных всплесков, но при нескольких репликах или `WEB_CONCURRENCY > 1` лимиты умножаются на число процессов. Для строгой защиты используйте лимиты на уровне reverse proxy / API gateway.
 - **Секреты.** `OPENAI_API_KEY` используется только на сервере и никогда не попадает в браузер. Не коммитьте `backend/.env`.
 - **Health-check.** Liveness — `/api/health` (используется в `HEALTHCHECK` образа). Readiness — `/api/ready`: возвращает `503`, пока не настроен ключ ИИ, поэтому не стоит вешать на него рестарт контейнера.

@@ -377,6 +377,75 @@ class TestRateLimiting:
         assert spoofed_prefix.status_code == 429
         assert other_client.status_code == 200
 
+    def test_cf_connecting_ip_takes_precedence_over_forwarded_for(
+        self, make_settings: Callable[..., Settings]
+    ) -> None:
+        app = create_app(make_settings(rate_limit_export_per_minute=1))
+        with TestClient(app) as client:
+            first = client.post(
+                "/api/export/pdf",
+                json={"data": sample_meeting()},
+                headers={"CF-Connecting-IP": "192.0.2.10", "X-Forwarded-For": "203.0.113.1"},
+            )
+            # The edge-set CF-Connecting-IP wins; varying XFF does not reset the bucket.
+            spoofed = client.post(
+                "/api/export/pdf",
+                json={"data": sample_meeting()},
+                headers={"CF-Connecting-IP": "192.0.2.10", "X-Forwarded-For": "203.0.113.2"},
+            )
+            other_client = client.post(
+                "/api/export/pdf",
+                json={"data": sample_meeting()},
+                headers={"CF-Connecting-IP": "192.0.2.11", "X-Forwarded-For": "203.0.113.1"},
+            )
+        assert first.status_code == 200
+        assert spoofed.status_code == 429
+        assert other_client.status_code == 200
+
+    def test_invalid_cf_connecting_ip_falls_back_to_forwarded_for(
+        self, make_settings: Callable[..., Settings]
+    ) -> None:
+        app = create_app(make_settings(rate_limit_export_per_minute=1))
+        with TestClient(app) as client:
+            first = client.post(
+                "/api/export/pdf",
+                json={"data": sample_meeting()},
+                headers={"CF-Connecting-IP": "not-an-ip", "X-Forwarded-For": "203.0.113.7"},
+            )
+            second = client.post(
+                "/api/export/pdf",
+                json={"data": sample_meeting()},
+                headers={"CF-Connecting-IP": "also-bad", "X-Forwarded-For": "192.0.2.1, 203.0.113.7"},
+            )
+            other_client = client.post(
+                "/api/export/pdf",
+                json={"data": sample_meeting()},
+                headers={"CF-Connecting-IP": "still-bad", "X-Forwarded-For": "203.0.113.8"},
+            )
+        assert first.status_code == 200
+        assert second.status_code == 429
+        assert other_client.status_code == 200
+
+    def test_cf_connecting_ip_ignored_when_proxy_headers_untrusted(
+        self, make_settings: Callable[..., Settings]
+    ) -> None:
+        app = create_app(
+            make_settings(rate_limit_export_per_minute=1, trust_proxy_headers=False)
+        )
+        with TestClient(app) as client:
+            first = client.post(
+                "/api/export/pdf",
+                json={"data": sample_meeting()},
+                headers={"CF-Connecting-IP": "192.0.2.10"},
+            )
+            second = client.post(
+                "/api/export/pdf",
+                json={"data": sample_meeting()},
+                headers={"CF-Connecting-IP": "192.0.2.11"},
+            )
+        assert first.status_code == 200
+        assert second.status_code == 429
+
     def test_invalid_forwarded_for_falls_back_to_direct_client(
         self, make_settings: Callable[..., Settings]
     ) -> None:
