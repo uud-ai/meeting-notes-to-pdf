@@ -40,4 +40,5 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 # Proxy headers (X-Forwarded-For/Proto) are handled in app.middleware so the
 # rightmost proxy-appended values are used; uvicorn's proxy headers trust the
 # first (client-controlled) X-Forwarded-For entry and are disabled explicitly.
+# See backend/app/middleware.py for the trusted client IP logic.
 CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers ${WEB_CONCURRENCY:-1} --no-proxy-headers"]
