@@ -23,6 +23,7 @@ def make_settings(tmp_path: Any) -> Callable[..., Settings]:
             "frontend_origin": "",
             "rate_limit_analyze_per_minute": 0,
             "rate_limit_export_per_minute": 0,
+            "rate_limit_extract_per_minute": 0,
             "enable_docs": False,
             "frontend_dist": str(tmp_path / "no-frontend"),
         }

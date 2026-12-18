@@ -64,6 +64,8 @@ def rate_limit_dependency(bucket: str) -> Callable[[Request], Awaitable[None]]:
         settings = request.app.state.settings
         if bucket == "analyze":
             limit = settings.rate_limit_analyze_per_minute
+        elif bucket == "extract":
+            limit = settings.rate_limit_extract_per_minute
         else:
             limit = settings.rate_limit_export_per_minute
         if limit <= 0:

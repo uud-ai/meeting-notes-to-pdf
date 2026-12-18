@@ -2,6 +2,7 @@ import type { Language, MeetingNotes, Tone } from './types'
 
 const ANALYZE_TIMEOUT_MS = 180_000
 const EXPORT_TIMEOUT_MS = 60_000
+const EXTRACT_TIMEOUT_MS = 60_000
 
 // Empty by default: the backend serves the built SPA from the same origin.
 // For split hosting (GitHub Pages frontend + Render backend) VITE_API_BASE_URL
@@ -155,6 +156,38 @@ export async function analyzeNotes(
         throw new ApiError({ code: 'ai_invalid_response', status: res.status })
       }
       return body.data as unknown as MeetingNotes
+    },
+  )
+}
+
+export interface ExtractedDocument {
+  text: string
+  truncated: boolean
+}
+
+export async function extractDocument(file: File): Promise<ExtractedDocument> {
+  const form = new FormData()
+  form.append('file', file, file.name)
+  return requestWithTimeout(
+    `${API_BASE}/api/extract`,
+    {
+      method: 'POST',
+      headers: { Accept: 'application/json' },
+      body: form,
+    },
+    EXTRACT_TIMEOUT_MS,
+    async (res) => {
+      if (!res.ok) throw await errorFromResponse(res)
+      let body: unknown
+      try {
+        body = await res.json()
+      } catch {
+        throw new ApiError({ code: 'document_invalid', status: res.status })
+      }
+      if (!isRecord(body) || !isRecord(body.data) || typeof body.data.text !== 'string') {
+        throw new ApiError({ code: 'document_invalid', status: res.status })
+      }
+      return { text: body.data.text, truncated: body.data.truncated === true }
     },
   )
 }

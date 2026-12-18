@@ -4,7 +4,7 @@
 
 ## Возможности
 
-- Приём заметок: вставка текста или загрузка `.txt` / `.md` (до 512 КБ, поддержка UTF-8, Windows-1251 и UTF-16).
+- Приём заметок: вставка текста или загрузка `.txt` / `.md` (до 512 КБ, поддержка UTF-8, Windows-1251 и UTF-16), а также `.docx` / `.pdf` (до 5 МБ; текст извлекается на сервере, без OCR для сканов; устаревший `.doc` не поддерживается).
 - Структурирование через любой OpenAI-совместимый API: название, дата, длительность, участники, резюме, темы, решения, задачи (ответственный, срок, статус), риски и открытые вопросы.
 - Выбор языка документа (русский / английский) и тона резюме (деловой, дружелюбный, краткий). Интерфейс полностью локализован на оба языка.
 - Редактирование результата в UI перед экспортом: темы, задачи, статусы, списки.
@@ -15,7 +15,7 @@
 
 ## Стек
 
-- **Backend:** Python 3.10+, FastAPI, Pydantic v2 + pydantic-settings, OpenAI Python SDK, ReportLab
+- **Backend:** Python 3.10+, FastAPI, Pydantic v2 + pydantic-settings, OpenAI Python SDK, ReportLab, pypdf + python-multipart (извлечение текста из PDF/DOCX)
 - **Frontend:** React 18, TypeScript, Vite 6, self-hosted шрифт Manrope (`@fontsource/manrope`)
 - **PDF:** ReportLab + встроенные шрифты DejaVu Sans (не требуют системных библиотек, работают на Windows/Linux/macOS и в Docker)
 - **AI:** любой OpenAI-совместимый endpoint (Google Gemini, OpenAI, DeepSeek, OpenRouter, локальные модели)
@@ -35,10 +35,11 @@ meeting-notes-to-pdf/
       services/
         llm.py             # Запрос к LLM, ретраи, нормализация, маппинг ошибок
         pdf.py             # Генерация PDF (ReportLab)
+        documents.py       # Извлечение текста из .docx/.pdf (лимиты, защита от zip-бомб)
       static/fonts/        # DejaVu Sans (TTF) + лицензия
-    tests/                 # pytest: API, LLM, PDF, схемы, rate limit
+    tests/                 # pytest: API, LLM, PDF, документы, схемы, rate limit
     requirements.txt       # runtime-зависимости (закреплённые версии)
-    requirements-dev.txt   # + pytest, httpx, pypdf, ruff
+    requirements-dev.txt   # + pytest, httpx, ruff
     pyproject.toml         # Конфигурация pytest и ruff
     .env.example
   frontend/
@@ -151,7 +152,7 @@ Backend автоматически находит `frontend/dist` и разда�
 
 ## Как пользоваться
 
-1. Вставьте заметки со встречи или загрузите `.txt`/`.md`.
+1. Вставьте текст со встречи или загрузите `.txt`/`.md`/`.docx`/`.pdf` (для Word и PDF текст извлекается на сервере; сканы без текстового слоя не распознаются).
 2. Выберите язык документа и тон резюме, нажмите **«Структурировать с ИИ»**.
 3. Проверьте и при необходимости отредактируйте поля (особенно задачи).
 4. Нажмите **«Скачать PDF»**.
@@ -180,6 +181,7 @@ Backend автоматически находит `frontend/dist` и разда�
 | `GET` | `/api/health` | Liveness: `{"status": "ok", "version": "2.0.0"}` |
 | `GET` | `/api/ready` | Readiness: `200` если настроен ИИ, иначе `503`; поле `checks` содержит `ai_configured` и `frontend_built` |
 | `POST` | `/api/analyze` | Структурирование заметок через LLM |
+| `POST` | `/api/extract` | Извлечение текста из загруженного `.docx` или `.pdf` (multipart/form-data, поле `file`) |
 | `POST` | `/api/export/pdf` | Генерация PDF из структурированных данных |
 | `GET` | `/api/docs` | Swagger UI (в development; в production отключён по умолчанию) |
 | `GET` | `/api/openapi.json` | OpenAPI-схема (там же, где docs) |
@@ -219,6 +221,23 @@ Backend автоматически находит `frontend/dist` и разда�
 
 Статусы задач нормализуются к `Open` / `In progress` / `Done` (понимаются также `open`, `in_progress`, `в работе`, `done`, `completed`, `выполнено` и т.п.). Ответ модели очищается от лишних полей, дубликатов и чрезмерно длинных значений.
 
+#### `POST /api/extract`
+
+Загрузка файла в `multipart/form-data`, поле `file` (обязательно). Поддерживаются форматы `.docx` (Word 2007+, OOXML) и `.pdf`; устаревший `.doc` и пароль-защищённые файлы отклоняются. Размер файла — до `MAX_DOCUMENT_BYTES` (по умолчанию 5 МБ).
+
+Ответ `200`:
+
+```json
+{
+  "data": {
+    "text": "извлечённый текст (до 60 000 символов)",
+    "truncated": false
+  }
+}
+```
+
+`truncated: true` означает, что текст документа был обрезан до лимита заметок (60 000 символов). Ответ отдаётся с `Cache-Control: no-store`. Для DOCX проверяются лимиты числа записей и распакованного размера, XML с `DOCTYPE`/сущностями отклоняется; для PDF — лимит страниц и отсутствие текстового слоя (сканы возвращают `document_no_text`).
+
 #### `POST /api/export/pdf`
 
 ```json
@@ -234,6 +253,12 @@ Backend автоматически находит `frontend/dist` и разда�
 | 422 | `validation_error` | Некорректный JSON или поля (в `fields` — список проблем) |
 | 429 | `rate_limited` | Превышен лимит запросов к API (заголовок `Retry-After`) |
 | 413 | `payload_too_large` | Тело запроса больше `MAX_REQUEST_BYTES` |
+| 415 | `unsupported_file_type` | Файл не `.docx` и не `.pdf` (например, устаревший `.doc`) |
+| 413 | `file_too_large` | Файл больше `MAX_DOCUMENT_BYTES` |
+| 422 | `document_encrypted` | Документ защищён паролем (PDF/DOCX) или это legacy `.doc` с расширением `.docx` |
+| 422 | `document_no_text` | В документе нет читаемого текста (пустой файл или скан PDF без OCR) |
+| 422 | `document_invalid` | Повреждённый или неподдерживаемый файл |
+| 500 | `extract_error` | Непредвиденная ошибка извлечения текста (детали не возвращаются) |
 | 503 | `ai_not_configured` | Не задан или placeholder `OPENAI_API_KEY` |
 | 503 | `ai_misconfigured` | Провайдер отклонил ключ (401/403 и 400 с невалидным ключом, например у Gemini) или модель не найдена (404) |
 | 429 | `ai_rate_limited` | Провайдер ИИ ограничил частоту запросов |
@@ -271,7 +296,9 @@ Backend автоматически находит `frontend/dist` и разда�
 | `FRONTEND_ORIGIN` | — | Устаревшее; добавляется к `CORS_ORIGINS` |
 | `RATE_LIMIT_ANALYZE_PER_MINUTE` | `10` | Лимит `/api/analyze` на IP в минуту (`0` — отключить) |
 | `RATE_LIMIT_EXPORT_PER_MINUTE` | `30` | Лимит `/api/export/pdf` на IP в минуту (`0` — отключить) |
-| `MAX_REQUEST_BYTES` | `2000000` | Максимальный размер тела запроса |
+| `RATE_LIMIT_EXTRACT_PER_MINUTE` | `20` | Лимит `/api/extract` на IP в минуту (`0` — отключить) |
+| `MAX_REQUEST_BYTES` | `6291456` (6 МБ) | Максимальный размер тела запроса (должен быть больше `MAX_DOCUMENT_BYTES` с запасом на multipart) |
+| `MAX_DOCUMENT_BYTES` | `5242880` (5 МБ) | Максимальный размер загружаемого `.docx`/`.pdf` (1 КБ–50 МБ) |
 | `FRONTEND_DIST` | `frontend/dist` | Путь к собранному фронтенду (в Docker — `/app/frontend_dist`) |
 | `PORT` | `8000` | Порт uvicorn в Docker-образе |
 | `WEB_CONCURRENCY` | `1` | Число worker-процессов uvicorn в Docker-образе |
@@ -285,7 +312,7 @@ cd backend
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-Тесты не обращаются к реальному LLM: клиент подменяется фейками, проверяются ретраи, fallback JSON-режима, маппинг ошибок провайдера, нормализация, PDF (кириллица, экранирование разметки, многостраничность, имя файла), валидация, rate limit, security-заголовки, CORS, SPA и защита от path traversal.
+Тесты не обращаются к реальному LLM: клиент подменяется фейками, проверяются ретраи, fallback JSON-режима, маппинг ошибок провайдера, нормализация, PDF (кириллица, экранирование разметки, многостраничность, имя файла), извлечение текста из DOCX/PDF (кириллица, таблицы, пароль, повреждённые и пустые файлы, лимиты, zip-бомбы/DTD), валидация, rate limit, security-заголовки, CORS, SPA и защита от path traversal.
 
 ```powershell
 cd frontend
@@ -303,7 +330,8 @@ CI (`.github/workflows/ci.yml`) запускает `ruff`, `pytest`, `tsc`, сб
 - **Секреты.** `OPENAI_API_KEY` используется только на сервере и никогда не попадает в браузер. Не коммитьте `backend/.env`.
 - **Health-check.** Liveness — `/api/health` (используется в `HEALTHCHECK` образа). Readiness — `/api/ready`: возвращает `503`, пока не настроен ключ ИИ, поэтому не стоит вешать на него рестарт контейнера.
 - **Заголовки безопасности.** Все ответы получают `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`. SPA отдаётся со строгим `Content-Security-Policy` без внешних источников (шрифты и скрипты — только с собственного origin). Исключение — `/api/docs` (Swagger UI), которому разрешены ассеты jsDelivr; в production документация по умолчанию отключена.
-- **Ограничения ввода.** 60 000 символов на заметки, 2 МБ на тело запроса (настраивается), 512 КБ на загружаемый файл в UI; списки и длины полей ограничены в `schemas.py` и обрезаются при нормализации ответа LLM.
+- **Ограничения ввода.** 60 000 символов на заметки, 6 МБ на тело запроса (настраивается), 512 КБ на текстовый файл и 5 МБ на `.docx`/`.pdf` в UI (те же серверные лимиты `MAX_DOCUMENT_BYTES`); списки и длины полей ограничены в `schemas.py` и обрезаются при нормализации ответа LLM.
+- **Загрузка документов.** Извлечение текста выполняется на сервере: DOCX разбирается через `zipfile` + XML без разрешения DTD/сущностей с лимитами на число записей (2000) и распакованный объём (50 МБ, `word/document.xml` — 20 МБ); PDF — через `pypdf` с лимитом 300 страниц. Пароль-защищённые и legacy OLE-документы отклоняются, OCR для сканов не выполняется. Запросы к `/api/extract` ограничены отдельным rate limit.
 - **Надёжность LLM.** Невалидный JSON или обрезанный ответ (`finish_reason=length`) приводят к одной повторной попытке с уточняющей инструкцией; заметки передаются модели как недоверенные данные с защитой от prompt injection. Если провайдер не поддерживает `response_format=json_object`, сервис автоматически переключается на обычный режим и запоминает это.
 - **PDF без системных зависимостей.** Шрифты DejaVu Sans лежат в `backend/app/static/fonts`, поэтому генерация работает одинаково на Windows, Linux и в slim-образе Docker. Пользовательский текст экранируется перед вставкой в разметку.
 - **Логи.** Каждый запрос логируется с методом, путём, статусом, длительностью и `request_id`; текст исключений и секреты клиенту не возвращаются.

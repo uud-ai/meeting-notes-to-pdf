@@ -12,6 +12,12 @@ export type ErrorCode =
   | 'ai_upstream_error'
   | 'ai_error'
   | 'pdf_error'
+  | 'unsupported_file_type'
+  | 'file_too_large'
+  | 'document_encrypted'
+  | 'document_no_text'
+  | 'document_invalid'
+  | 'extract_error'
   | 'rate_limited'
   | 'payload_too_large'
   | 'validation_error'
@@ -34,6 +40,7 @@ export interface Translation {
   inputTitle: string
   inputSub: string
   uploadFile: string
+  extracting: string
   loadSample: string
   notesLabel: string
   notesPlaceholder: string
@@ -86,8 +93,10 @@ export interface Translation {
   messages: {
     sampleLoaded: string
     fileLoaded: (name: string) => string
+    fileTruncated: (name: string) => string
     fileReadError: string
     fileTooLarge: string
+    documentTooLarge: string
     fileWrongType: string
     emptyNotes: string
     tooLong: string
@@ -139,8 +148,9 @@ const ru: Translation = {
   step1: 'Шаг 1',
   step2: 'Шаг 2',
   inputTitle: 'Исходные заметки',
-  inputSub: 'Вставьте текст со встречи или загрузите файл .txt / .md.',
+  inputSub: 'Вставьте текст со встречи или загрузите файл .txt, .md, .docx или .pdf.',
   uploadFile: 'Загрузить файл',
+  extracting: 'Извлекаю текст...',
   loadSample: 'Пример',
   notesLabel: 'Текст заметок',
   notesPlaceholder:
@@ -195,9 +205,12 @@ const ru: Translation = {
   messages: {
     sampleLoaded: 'Пример заметок загружен. Нажмите «Структурировать с ИИ».',
     fileLoaded: (name) => `Файл «${name}» загружен.`,
+    fileTruncated: (name) =>
+      `Файл «${name}» загружен. Текст обрезан до 60 000 символов.`,
     fileReadError: 'Не удалось прочитать файл.',
     fileTooLarge: 'Файл слишком большой (максимум 512 КБ).',
-    fileWrongType: 'Поддерживаются только текстовые файлы .txt и .md.',
+    documentTooLarge: 'Документ слишком большой (максимум 5 МБ).',
+    fileWrongType: 'Поддерживаются файлы .txt, .md, .docx и .pdf.',
     emptyNotes: 'Вставьте заметки со встречи перед обработкой.',
     tooLong: 'Текст слишком длинный: максимум 60 000 символов.',
     analyzeSuccess:
@@ -225,6 +238,15 @@ const ru: Translation = {
     ai_upstream_error: 'Сервис ИИ вернул ошибку. Попробуйте позже.',
     ai_error: 'Не удалось обработать заметки. Попробуйте позже.',
     pdf_error: 'Не удалось сформировать PDF. Попробуйте ещё раз.',
+    unsupported_file_type: 'Этот тип файла не поддерживается. Загрузите .docx или .pdf.',
+    file_too_large: 'Документ слишком большой (максимум 5 МБ).',
+    document_encrypted:
+      'Документ защищён паролем. Снимите пароль и попробуйте снова.',
+    document_no_text:
+      'В документе не найден текст. Если это скан PDF, вставьте текст вручную.',
+    document_invalid:
+      'Не удалось прочитать документ. Возможно, он повреждён или имеет неподдерживаемый формат.',
+    extract_error: 'Не удалось извлечь текст из документа. Попробуйте ещё раз.',
     rate_limited: 'Слишком много запросов. Подождите немного и повторите.',
     payload_too_large: 'Слишком большой объём данных.',
     validation_error: 'Проверьте корректность введённых данных.',
@@ -251,8 +273,9 @@ const en: Translation = {
   step1: 'Step 1',
   step2: 'Step 2',
   inputTitle: 'Raw notes',
-  inputSub: 'Paste the meeting text or upload a .txt / .md file.',
+  inputSub: 'Paste the meeting text or upload a .txt, .md, .docx or .pdf file.',
   uploadFile: 'Upload file',
+  extracting: 'Extracting text...',
   loadSample: 'Sample',
   notesLabel: 'Notes text',
   notesPlaceholder:
@@ -307,9 +330,12 @@ const en: Translation = {
   messages: {
     sampleLoaded: 'Sample notes loaded. Click “Structure with AI”.',
     fileLoaded: (name) => `File “${name}” loaded.`,
+    fileTruncated: (name) =>
+      `File “${name}” loaded. Text was truncated to 60,000 characters.`,
     fileReadError: 'Could not read the file.',
     fileTooLarge: 'The file is too large (512 KB maximum).',
-    fileWrongType: 'Only .txt and .md text files are supported.',
+    documentTooLarge: 'The document is too large (5 MB maximum).',
+    fileWrongType: 'Only .txt, .md, .docx and .pdf files are supported.',
     emptyNotes: 'Paste meeting notes before processing.',
     tooLong: 'The text is too long: 60,000 characters maximum.',
     analyzeSuccess:
@@ -337,6 +363,15 @@ const en: Translation = {
     ai_upstream_error: 'The AI provider returned an error. Please try again later.',
     ai_error: 'Could not process the notes. Please try again later.',
     pdf_error: 'Could not generate the PDF. Please try again.',
+    unsupported_file_type: 'This file type is not supported. Upload a .docx or .pdf file.',
+    file_too_large: 'The document is too large (5 MB maximum).',
+    document_encrypted:
+      'The document is password-protected. Remove the password and try again.',
+    document_no_text:
+      'No readable text was found in the document. If it is a scanned PDF, paste the text manually.',
+    document_invalid:
+      'Could not read the document. It may be damaged or use an unsupported format.',
+    extract_error: 'Could not extract text from the document. Please try again.',
     rate_limited: 'Too many requests. Please wait a moment and try again.',
     payload_too_large: 'The request payload is too large.',
     validation_error: 'Please check the entered data.',

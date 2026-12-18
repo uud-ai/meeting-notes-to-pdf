@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
-import { ApiError, analyzeNotes, exportPdf } from './api'
+import { ApiError, analyzeNotes, exportPdf, extractDocument } from './api'
 import { getTranslations, type ErrorCode, type Translation } from './i18n'
 import type { ActionItem, ActionStatus, Language, MeetingNotes, Tone, Topic } from './types'
 import { ACTION_STATUSES, MAX_NOTES_CHARS, emptyMeeting } from './types'
 
 const DRAFT_KEY = 'meeting-notes:draft:v1'
 const LANGUAGE_KEY = 'meeting-notes:language'
-const MAX_FILE_BYTES = 512 * 1024
+const MAX_TEXT_FILE_BYTES = 512 * 1024
+const MAX_DOCUMENT_BYTES = 5 * 1024 * 1024
 
 interface Alert {
   kind: 'error' | 'info'
@@ -181,9 +182,13 @@ function decodeBuffer(buffer: ArrayBuffer): string {
   }
 }
 
-function isSupportedFile(file: File): boolean {
-  if (/\.(txt|md|markdown)$/i.test(file.name)) return true
-  return file.type === 'text/plain' || file.type === 'text/markdown'
+type SupportedFileKind = 'text' | 'document'
+
+function supportedFileKind(file: File): SupportedFileKind | null {
+  if (/\.(txt|md|markdown)$/i.test(file.name)) return 'text'
+  if (/\.(docx|pdf)$/i.test(file.name)) return 'document'
+  if (file.type === 'text/plain' || file.type === 'text/markdown') return 'text'
+  return null
 }
 
 function downloadBlob(blob: Blob, filename: string): void {
@@ -227,6 +232,7 @@ export default function App() {
   const [risksText, setRisksText] = useState(initialDraft?.risksText ?? '')
   const [loadingAnalyze, setLoadingAnalyze] = useState(false)
   const [loadingExport, setLoadingExport] = useState(false)
+  const [loadingExtract, setLoadingExtract] = useState(false)
   const [alert, setAlert] = useState<Alert | null>(() =>
     initialDraft
       ? { kind: 'info', text: getTranslations(bootstrap.language).messages.draftRestored }
@@ -391,25 +397,54 @@ export default function App() {
     // Reset so selecting the same file again still triggers a change event.
     event.target.value = ''
     if (!file) return
-    if (!isSupportedFile(file)) {
+    const kind = supportedFileKind(file)
+    if (!kind) {
       setAlert({ kind: 'error', text: t.messages.fileWrongType })
       return
     }
-    if (file.size > MAX_FILE_BYTES) {
-      setAlert({ kind: 'error', text: t.messages.fileTooLarge })
+    if (kind === 'text') {
+      if (file.size > MAX_TEXT_FILE_BYTES) {
+        setAlert({ kind: 'error', text: t.messages.fileTooLarge })
+        return
+      }
+      try {
+        const buffer = await file.arrayBuffer()
+        const text = decodeBuffer(buffer)
+        setRawNotes(text)
+        if (text.length > MAX_NOTES_CHARS) {
+          setAlert({ kind: 'error', text: t.messages.tooLong })
+        } else {
+          setAlert({ kind: 'info', text: t.messages.fileLoaded(file.name) })
+        }
+      } catch {
+        setAlert({ kind: 'error', text: t.messages.fileReadError })
+      }
       return
     }
-    try {
-      const buffer = await file.arrayBuffer()
-      const text = decodeBuffer(buffer)
-      setRawNotes(text)
-      if (text.length > MAX_NOTES_CHARS) {
-        setAlert({ kind: 'error', text: t.messages.tooLong })
-      } else {
-        setAlert({ kind: 'info', text: t.messages.fileLoaded(file.name) })
-      }
-    } catch {
+
+    if (file.size > MAX_DOCUMENT_BYTES) {
+      setAlert({ kind: 'error', text: t.messages.documentTooLarge })
+      return
+    }
+    if (file.size === 0) {
       setAlert({ kind: 'error', text: t.messages.fileReadError })
+      return
+    }
+    setAlert(null)
+    setLoadingExtract(true)
+    try {
+      const extracted = await extractDocument(file)
+      setRawNotes(extracted.text)
+      setAlert({
+        kind: 'info',
+        text: extracted.truncated
+          ? t.messages.fileTruncated(file.name)
+          : t.messages.fileLoaded(file.name),
+      })
+    } catch (error: unknown) {
+      setAlert({ kind: 'error', text: describeError(error, t) })
+    } finally {
+      setLoadingExtract(false)
     }
   }
 
@@ -481,19 +516,32 @@ export default function App() {
                 type="button"
                 className="btn btn-ghost"
                 onClick={() => fileInputRef.current?.click()}
+                disabled={loadingExtract || loadingAnalyze || loadingExport}
               >
-                {t.uploadFile}
+                {loadingExtract ? (
+                  <>
+                    <span className="spinner" aria-hidden="true" />
+                    {t.extracting}
+                  </>
+                ) : (
+                  t.uploadFile
+                )}
               </button>
               <input
                 ref={fileInputRef}
                 className="visually-hidden"
                 type="file"
-                accept=".txt,.md,.markdown,text/plain,text/markdown"
+                accept=".txt,.md,.markdown,.docx,.pdf,text/plain,text/markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                 onChange={onFileChange}
                 tabIndex={-1}
                 aria-hidden="true"
               />
-              <button type="button" className="btn btn-ghost" onClick={onLoadSample}>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={onLoadSample}
+                disabled={loadingExtract}
+              >
                 {t.loadSample}
               </button>
             </div>
@@ -517,14 +565,19 @@ export default function App() {
               {t.charsSuffix}
             </span>
             <div className="input-footer-actions">
-              <button type="button" className="btn btn-ghost" onClick={onClearNotes}>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={onClearNotes}
+                disabled={loadingExtract}
+              >
                 {t.clear}
               </button>
               <button
                 type="button"
                 className="btn btn-primary"
                 onClick={onAnalyze}
-                disabled={loadingAnalyze || loadingExport}
+                disabled={loadingAnalyze || loadingExport || loadingExtract}
               >
                 {loadingAnalyze ? (
                   <>
@@ -562,7 +615,7 @@ export default function App() {
               type="button"
               className="btn btn-primary btn-export"
               onClick={onExport}
-              disabled={!hasResult || loadingExport || loadingAnalyze}
+              disabled={!hasResult || loadingExport || loadingAnalyze || loadingExtract}
             >
               {loadingExport ? (
                 <>

@@ -4,9 +4,9 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, File, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -19,7 +19,14 @@ from app.config import Settings, get_settings
 from app.errors import AppError, error_payload
 from app.middleware import BodySizeLimitMiddleware, RequestContextMiddleware
 from app.ratelimit import SlidingWindowLimiter, rate_limit_dependency
-from app.schemas import AnalyzeRequest, AnalyzeResponse, ExportRequest
+from app.schemas import (
+    AnalyzeRequest,
+    AnalyzeResponse,
+    ExportRequest,
+    ExtractData,
+    ExtractResponse,
+)
+from app.services.documents import extract_document as extract_document_text
 from app.services.llm import LLMService
 from app.services.pdf import make_filename, render_meeting_pdf
 
@@ -164,6 +171,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ------------------------------------------------------------------ #
     analyze_limit = rate_limit_dependency("analyze")
     export_limit = rate_limit_dependency("export")
+    extract_limit = rate_limit_dependency("extract")
 
     @app.get("/api/health", tags=["system"])
     def health() -> dict[str, str]:
@@ -212,6 +220,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "Cache-Control": "no-store",
         }
         return Response(content=pdf_bytes, media_type="application/pdf", headers=headers)
+
+    @app.post(
+        "/api/extract",
+        response_model=ExtractResponse,
+        dependencies=[Depends(extract_limit)],
+        tags=["meeting"],
+    )
+    def extract_document(
+        request: Request, response: Response, file: Annotated[UploadFile, File()]
+    ) -> ExtractResponse:
+        filename = file.filename or ""
+        suffix = ("." + filename.rsplit(".", 1)[-1].lower()) if "." in filename else ""
+        if suffix not in (".docx", ".pdf"):
+            raise AppError(415, "unsupported_file_type", "Only .docx and .pdf files are supported.")
+
+        limit = request.app.state.settings.max_document_bytes
+        try:
+            data = file.file.read(limit + 1)
+            if len(data) > limit:
+                raise AppError(
+                    413,
+                    "file_too_large",
+                    f"File is too large (maximum {limit // (1024 * 1024)} MB).",
+                )
+            extracted = extract_document_text(filename, data)
+        except AppError:
+            raise
+        except Exception as exc:
+            logger.exception("Document extraction failed")
+            raise AppError(
+                500, "extract_error", "Could not extract text from the document. Please try again."
+            ) from exc
+
+        response.headers["Cache-Control"] = "no-store"
+        return ExtractResponse(
+            data=ExtractData(text=extracted.text, truncated=extracted.truncated)
+        )
 
     # ------------------------------------------------------------------ #
     # Built frontend (SPA) served from the same origin in production

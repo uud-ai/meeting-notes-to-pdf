@@ -148,5 +148,16 @@ class AnalyzeResponse(BaseModel):
     data: MeetingNotes
 
 
+class ExtractData(BaseModel):
+    text: str = Field(max_length=MAX_NOTES_CHARS, description="Plain text extracted from the document")
+    truncated: bool = Field(
+        default=False, description="True when the document text was truncated to the notes limit"
+    )
+
+
+class ExtractResponse(BaseModel):
+    data: ExtractData
+
+
 class ExportRequest(BaseModel):
     data: MeetingNotes

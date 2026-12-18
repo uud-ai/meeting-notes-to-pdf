@@ -54,7 +54,9 @@ class Settings(BaseSettings):
     # Abuse protection
     rate_limit_analyze_per_minute: int = Field(default=10, ge=0)
     rate_limit_export_per_minute: int = Field(default=30, ge=0)
-    max_request_bytes: int = Field(default=2_000_000, ge=1024)
+    rate_limit_extract_per_minute: int = Field(default=20, ge=0)
+    max_request_bytes: int = Field(default=6 * 1024 * 1024, ge=1024)
+    max_document_bytes: int = Field(default=5 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
 
     # Static frontend build (optional; when present it is served by the backend)
     frontend_dist: str = ""
