@@ -115,7 +115,9 @@ function loadDraft(): Draft | null {
     const language: Language = parsed.language === 'en' ? 'en' : 'ru'
     const tone: Tone =
       parsed.tone === 'friendly' || parsed.tone === 'concise' ? parsed.tone : 'professional'
-    const meeting = sanitizeMeeting(parsed.meeting, language)
+    // The selected language drives the document labels; keep the restored
+    // result in sync with it (content is re-generated on the next analysis).
+    const meeting = { ...sanitizeMeeting(parsed.meeting, language), language }
     return {
       rawNotes,
       language,
@@ -270,6 +272,7 @@ export default function App() {
   const onLanguageChange = (next: Language) => {
     if (next === language) return
     setLanguage(next)
+    setMeeting((prev) => ({ ...prev, language: next }))
     setAlert(
       hasResult
         ? { kind: 'info', text: getTranslations(next).messages.languageChanged }
@@ -291,17 +294,9 @@ export default function App() {
     setLoadingAnalyze(true)
     try {
       const result = await analyzeNotes(notes, language, tone)
-      const normalized: MeetingNotes = {
-        ...emptyMeeting(language),
-        ...result,
-        language,
-        participants: result.participants ?? [],
-        summary: result.summary ?? [],
-        topics: result.topics ?? [],
-        decisions: result.decisions ?? [],
-        action_items: result.action_items ?? [],
-        risks_open_questions: result.risks_open_questions ?? [],
-      }
+      // The API is typed, but sanitize anyway so a malformed/partial response
+      // cannot crash the editable form.
+      const normalized: MeetingNotes = { ...sanitizeMeeting(result, language), language }
       setMeeting(normalized)
       setParticipantsText(normalized.participants.join(', '))
       setSummaryText(normalized.summary.join('\n'))
@@ -462,6 +457,7 @@ export default function App() {
               className="select"
               value={language}
               onChange={(e) => onLanguageChange(e.target.value as Language)}
+              disabled={loadingAnalyze}
             >
               <option value="ru">{t.languages.ru}</option>
               <option value="en">{t.languages.en}</option>

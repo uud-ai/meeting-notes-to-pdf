@@ -47,6 +47,10 @@ interface ErrorEnvelope {
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 function fallbackCodeForStatus(status: number): string {
   if (status === 413) return 'payload_too_large'
   if (status === 429) return 'rate_limited'
@@ -102,15 +106,24 @@ async function errorFromResponse(res: Response): Promise<ApiError> {
   })
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+async function requestWithTimeout<T>(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  handle: (res: Response) => Promise<T>,
+): Promise<T> {
   const controller = new AbortController()
   const timer = window.setTimeout(() => controller.abort(), timeoutMs)
   try {
-    return await fetch(url, { ...init, signal: controller.signal })
+    const res = await fetch(url, { ...init, signal: controller.signal })
+    // Keep the timeout armed while the body is read: a server that sends
+    // headers and then stalls must not leave the UI spinning forever.
+    return await handle(res)
   } catch (error: unknown) {
     if (controller.signal.aborted) {
       throw new ApiError({ code: 'timeout', message: 'Request timed out' })
     }
+    if (error instanceof ApiError) throw error
     throw new ApiError({ code: 'network', message: error instanceof Error ? error.message : undefined })
   } finally {
     window.clearTimeout(timer)
@@ -122,7 +135,7 @@ export async function analyzeNotes(
   language: Language,
   tone: Tone,
 ): Promise<MeetingNotes> {
-  const res = await fetchWithTimeout(
+  return requestWithTimeout(
     `${API_BASE}/api/analyze`,
     {
       method: 'POST',
@@ -130,18 +143,20 @@ export async function analyzeNotes(
       body: JSON.stringify({ notes, language, tone }),
     },
     ANALYZE_TIMEOUT_MS,
+    async (res) => {
+      if (!res.ok) throw await errorFromResponse(res)
+      let body: unknown
+      try {
+        body = await res.json()
+      } catch {
+        throw new ApiError({ code: 'ai_invalid_response', status: res.status })
+      }
+      if (!isRecord(body) || !isRecord(body.data)) {
+        throw new ApiError({ code: 'ai_invalid_response', status: res.status })
+      }
+      return body.data as unknown as MeetingNotes
+    },
   )
-  if (!res.ok) throw await errorFromResponse(res)
-  try {
-    const body = (await res.json()) as { data?: MeetingNotes }
-    if (!body || typeof body !== 'object' || !body.data || typeof body.data !== 'object') {
-      throw new ApiError({ code: 'ai_invalid_response', status: res.status })
-    }
-    return body.data
-  } catch (error: unknown) {
-    if (error instanceof ApiError) throw error
-    throw new ApiError({ code: 'ai_invalid_response', status: res.status })
-  }
 }
 
 export function filenameFromDisposition(header: string | null, fallbackDate: string): string {
@@ -161,7 +176,7 @@ export function filenameFromDisposition(header: string | null, fallbackDate: str
 }
 
 export async function exportPdf(data: MeetingNotes): Promise<{ blob: Blob; filename: string }> {
-  const res = await fetchWithTimeout(
+  return requestWithTimeout(
     `${API_BASE}/api/export/pdf`,
     {
       method: 'POST',
@@ -169,14 +184,19 @@ export async function exportPdf(data: MeetingNotes): Promise<{ blob: Blob; filen
       body: JSON.stringify({ data }),
     },
     EXPORT_TIMEOUT_MS,
+    async (res) => {
+      if (!res.ok) throw await errorFromResponse(res)
+      let blob: Blob
+      try {
+        blob = await res.blob()
+        const signature = new Uint8Array(await blob.slice(0, 5).arrayBuffer())
+        const isPdf = signature.length === 5 && String.fromCharCode(...signature) === '%PDF-'
+        if (!isPdf) throw new Error('not a PDF')
+      } catch {
+        throw new ApiError({ code: 'pdf_error', status: res.status })
+      }
+      const filename = filenameFromDisposition(res.headers.get('content-disposition'), data.date)
+      return { blob, filename }
+    },
   )
-  if (!res.ok) throw await errorFromResponse(res)
-  let blob: Blob
-  try {
-    blob = await res.blob()
-  } catch {
-    throw new ApiError({ code: 'pdf_error', status: res.status })
-  }
-  const filename = filenameFromDisposition(res.headers.get('content-disposition'), data.date)
-  return { blob, filename }
 }

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import logging
 import re
 import time
@@ -41,21 +42,80 @@ DOCS_CONTENT_SECURITY_POLICY = (
     "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
     "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; connect-src 'self'"
 )
-_DOCS_PATHS = frozenset({"/api/docs", "/api/redoc"})
+_DOCS_PATHS = frozenset({"/api/docs"})
 
 HSTS_HEADER = "max-age=31536000; includeSubDomains"
+
+
+def _parse_forwarded_ip(value: str) -> str | None:
+    """Returns a normalized IP from one X-Forwarded-For entry (``ip[:port]``)."""
+    candidate = value.strip().strip('"')
+    if not candidate:
+        return None
+    if candidate.startswith("["):
+        end = candidate.find("]")
+        if end == -1:
+            return None
+        candidate = candidate[1:end]
+    elif candidate.count(":") == 1:
+        host, _, port = candidate.partition(":")
+        if port.isdigit():
+            candidate = host
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return None
+
+
+def _header_values(scope: Scope, name: bytes) -> list[str]:
+    return [
+        value.decode("latin-1")
+        for key, value in scope.get("headers", [])
+        if key.lower() == name
+    ]
+
+
+def _forwarded_client_ip(scope: Scope) -> str | None:
+    """Returns the rightmost valid X-Forwarded-For entry.
+
+    Hosting proxies append the address they received the connection from, so
+    the last entry is the one the proxy observed. Earlier entries are supplied
+    by the client and must not be trusted (otherwise rotating a forged header
+    bypasses per-IP rate limits).
+    """
+    values = _header_values(scope, b"x-forwarded-for")
+    if not values:
+        return None
+    return _parse_forwarded_ip(",".join(values).split(",")[-1])
+
+
+def _forwarded_proto(scope: Scope) -> str | None:
+    values = _header_values(scope, b"x-forwarded-proto")
+    if not values:
+        return None
+    candidate = ",".join(values).split(",")[-1].strip().lower()
+    return candidate if candidate in ("http", "https") else None
 
 
 class RequestContextMiddleware:
     """Adds request IDs, security headers, consistent error handling and access logs."""
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, *, trust_proxy_headers: bool = True) -> None:
         self.app = app
+        self.trust_proxy_headers = trust_proxy_headers
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+
+        if self.trust_proxy_headers:
+            client_ip = _forwarded_client_ip(scope)
+            if client_ip is not None:
+                scope["client"] = (client_ip, 0)
+            proto = _forwarded_proto(scope)
+            if proto is not None:
+                scope["scheme"] = proto
 
         headers = Headers(scope=scope)
         raw_request_id = headers.get("x-request-id", "")
@@ -111,7 +171,13 @@ class RequestContextMiddleware:
 
 
 class BodySizeLimitMiddleware:
-    """Rejects requests whose declared body exceeds the configured limit."""
+    """Rejects requests whose body exceeds the configured limit.
+
+    A declared Content-Length is checked up front. Requests using chunked
+    transfer encoding (no Content-Length) are read up to the limit here and
+    replayed to the application, so an oversized stream is rejected before it
+    reaches the endpoint.
+    """
 
     def __init__(self, app: ASGIApp, *, max_bytes: int) -> None:
         self.app = app
@@ -122,6 +188,9 @@ class BodySizeLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
+        state = scope.get("state")
+        request_id = state.get("request_id") if isinstance(state, dict) else None
+
         headers = Headers(scope=scope)
         content_length = headers.get("content-length")
         if content_length is not None:
@@ -130,13 +199,38 @@ class BodySizeLimitMiddleware:
             except ValueError:
                 size = -1
             if size < 0 or size > self.max_bytes:
-                state = scope.get("state")
-                request_id = state.get("request_id") if isinstance(state, dict) else None
                 response = JSONResponse(
                     error_payload("payload_too_large", "Request body is too large.", request_id),
                     status_code=413,
+                    headers={"Connection": "close"},
                 )
                 await response(scope, receive, send)
                 return
+            await self.app(scope, receive, send)
+            return
 
-        await self.app(scope, receive, send)
+        buffered: list[Message] = []
+        received = 0
+        while True:
+            message = await receive()
+            buffered.append(message)
+            if message["type"] != "http.request":
+                break
+            received += len(message.get("body", b""))
+            if received > self.max_bytes:
+                response = JSONResponse(
+                    error_payload("payload_too_large", "Request body is too large.", request_id),
+                    status_code=413,
+                    headers={"Connection": "close"},
+                )
+                await response(scope, receive, send)
+                return
+            if not message.get("more_body", False):
+                break
+
+        async def replay_receive() -> Message:
+            if buffered:
+                return buffered.pop(0)
+            return await receive()
+
+        await self.app(scope, replay_receive, send)

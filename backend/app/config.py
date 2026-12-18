@@ -45,6 +45,11 @@ class Settings(BaseSettings):
     # Legacy single-origin setting kept for backwards compatibility
     frontend_origin: str = ""
 
+    # Trust the last X-Forwarded-For entry (appended by the hosting proxy) as
+    # the client IP. Keep enabled behind Render/Docker/nginx; disable it when
+    # the app is exposed directly to the internet without a reverse proxy.
+    trust_proxy_headers: bool = True
+
     # Abuse protection
     rate_limit_analyze_per_minute: int = Field(default=10, ge=0)
     rate_limit_export_per_minute: int = Field(default=30, ge=0)

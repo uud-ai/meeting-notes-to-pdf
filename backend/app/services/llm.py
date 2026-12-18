@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 from datetime import date
 from typing import Any
 
@@ -99,10 +100,15 @@ def _extract_json(text: str) -> dict[str, Any]:
     except json.JSONDecodeError:
         pass
 
-    start = candidate.find("{")
-    end = candidate.rfind("}")
-    if start != -1 and end > start:
-        parsed = json.loads(candidate[start : end + 1])
+    # Scan for the first valid JSON object. Taking the substring from the
+    # first "{" to the last "}" breaks when the model adds commentary with
+    # braces around the payload or emits more than one object.
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r"\{", candidate):
+        try:
+            parsed, _ = decoder.raw_decode(candidate, match.start())
+        except json.JSONDecodeError:
+            continue
         if isinstance(parsed, dict):
             return parsed
     raise ValueError("Model response did not contain a valid JSON object.")
@@ -175,7 +181,7 @@ def _clean_list(value: Any, max_items: int, max_len: int) -> list[str]:
     result: list[str] = []
     seen: set[str] = set()
     for item in _as_sequence(value):
-        text = _clean_text(_item_text(item), max_len)
+        text = _clean_text(_BULLET_PREFIX_RE.sub("", _item_text(item)), max_len)
         if not text:
             continue
         fingerprint = text.casefold()
@@ -325,32 +331,40 @@ class LLMService:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         self._client: OpenAI | None = None
+        self._client_lock = threading.Lock()
         self._json_mode: bool = settings.openai_json_mode
 
     def _get_client(self) -> OpenAI:
-        if self._client is None:
-            api_key = self._settings.openai_api_key.strip()
-            if not self._settings.ai_configured:
-                raise AppError(
-                    503,
-                    "ai_not_configured",
-                    "AI service is not configured on the server. Set OPENAI_API_KEY.",
-                )
-            base_url = self._settings.openai_base_url.strip()
-            self._client = OpenAI(
-                api_key=api_key,
-                base_url=base_url or None,
-                timeout=self._settings.openai_timeout_seconds,
-                max_retries=self._settings.openai_max_retries,
-            )
-        return self._client
+        # Endpoints run in a thread pool, so the lazy initialization below can
+        # be entered concurrently on the first requests.
+        client = self._client
+        if client is None:
+            with self._client_lock:
+                client = self._client
+                if client is None:
+                    api_key = self._settings.openai_api_key.strip()
+                    if not self._settings.ai_configured:
+                        raise AppError(
+                            503,
+                            "ai_not_configured",
+                            "AI service is not configured on the server. Set OPENAI_API_KEY.",
+                        )
+                    base_url = self._settings.openai_base_url.strip()
+                    client = OpenAI(
+                        api_key=api_key,
+                        base_url=base_url or None,
+                        timeout=self._settings.openai_timeout_seconds,
+                        max_retries=self._settings.openai_max_retries,
+                    )
+                    self._client = client
+        return client
 
     def close(self) -> None:
-        if self._client is not None:
-            try:
-                self._client.close()
-            finally:
-                self._client = None
+        with self._client_lock:
+            client = self._client
+            self._client = None
+        if client is not None:
+            client.close()
 
     def _build_user_prompt(self, notes: str, language: str, tone: str, retry_hint: str) -> str:
         lang_label = "Russian" if language == "ru" else "English"
@@ -385,15 +399,19 @@ class LLMService:
             "temperature": settings.openai_temperature,
             settings.openai_token_param: settings.openai_max_output_tokens,
         }
-        if self._json_mode:
+        sent_json_mode = self._json_mode
+        if sent_json_mode:
             request_kwargs["response_format"] = {"type": "json_object"}
 
         try:
             response = client.chat.completions.create(**request_kwargs)
         except openai.BadRequestError as exc:
-            if self._json_mode and _looks_like_json_mode_error(exc):
-                logger.warning("AI provider rejected response_format=json_object; disabling JSON mode")
-                self._json_mode = False
+            # Check whether *this* request used JSON mode: a concurrent request
+            # may already have disabled it while this one was in flight.
+            if sent_json_mode and _looks_like_json_mode_error(exc):
+                if self._json_mode:
+                    logger.warning("AI provider rejected response_format=json_object; disabling JSON mode")
+                    self._json_mode = False
                 request_kwargs.pop("response_format", None)
                 response = client.chat.completions.create(**request_kwargs)
             else:

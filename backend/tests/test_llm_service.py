@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import openai
@@ -41,6 +44,34 @@ class TestConfiguration:
         assert fake.closed is True
         service.close()
         assert fake.closed is True
+
+    def test_concurrent_client_initialization_creates_one_client(
+        self, settings: Settings, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        created: list[dict[str, Any]] = []
+
+        class SlowFakeOpenAI:
+            def __init__(self, **kwargs: Any) -> None:
+                time.sleep(0.01)
+                created.append(kwargs)
+
+            def close(self) -> None:
+                pass
+
+        monkeypatch.setattr("app.services.llm.OpenAI", SlowFakeOpenAI)
+        service = LLMService(settings)
+        workers = 8
+        barrier = threading.Barrier(workers)
+
+        def get_client(_: int) -> Any:
+            barrier.wait(timeout=5)
+            return service._get_client()
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            clients = list(pool.map(get_client, range(workers)))
+
+        assert len(created) == 1
+        assert all(client is clients[0] for client in clients)
 
 
 class TestAnalyzeSuccess:

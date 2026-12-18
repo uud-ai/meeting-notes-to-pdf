@@ -269,7 +269,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             expose_headers=["X-Request-ID", "Content-Disposition", "Retry-After"],
             max_age=600,
         )
-    app.add_middleware(RequestContextMiddleware)
+    app.add_middleware(
+        RequestContextMiddleware, trust_proxy_headers=settings.trust_proxy_headers
+    )
 
     return app
 

@@ -32,6 +32,14 @@ class TestExtractJson:
         with pytest.raises((ValueError, json.JSONDecodeError)):
             _extract_json('{"a": 1')
 
+    def test_json_with_braces_in_surrounding_commentary(self) -> None:
+        text = 'Use {braces} carefully: {"a": {"b": 1}} thanks'
+        assert _extract_json(text) == {"a": {"b": 1}}
+
+    def test_first_valid_json_object_is_returned(self) -> None:
+        assert _extract_json('{"a": 1} {"b": 2}') == {"a": 1}
+        assert _extract_json('note {not valid json} then {"ok": true}') == {"ok": True}
+
 
 class TestNormalizeMeeting:
     def test_full_payload(self) -> None:
@@ -60,6 +68,14 @@ class TestNormalizeMeeting:
         assert meeting.summary == ["First point", "Second point", "Third point"]
         assert meeting.decisions == ["Decision A; Decision B"]
         assert meeting.risks_open_questions == ["Risk one"]
+
+    def test_bullet_prefixes_are_stripped_from_list_items(self) -> None:
+        meeting = normalize_meeting(
+            {"summary": ["- First", "* Second", "1. Third", "Plain"], "decisions": ["• Yes"]},
+            "en",
+        )
+        assert meeting.summary == ["First", "Second", "Third", "Plain"]
+        assert meeting.decisions == ["Yes"]
 
     def test_deduplicates_case_insensitively(self) -> None:
         meeting = normalize_meeting(

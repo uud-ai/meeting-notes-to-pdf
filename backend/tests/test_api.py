@@ -13,6 +13,7 @@ from pypdf import PdfReader
 from app.config import Settings
 from app.errors import AppError
 from app.main import create_app
+from app.middleware import _parse_forwarded_ip
 from app.schemas import MeetingNotes
 
 
@@ -118,6 +119,19 @@ class TestRequestContext:
         with TestClient(app, base_url="https://testserver") as client:
             response = client.get("/api/health")
         assert response.headers["strict-transport-security"] == "max-age=31536000; includeSubDomains"
+
+    def test_hsts_added_from_forwarded_proto(self, client: TestClient) -> None:
+        response = client.get("/api/health", headers={"X-Forwarded-Proto": "http, https"})
+        assert response.headers["strict-transport-security"] == "max-age=31536000; includeSubDomains"
+
+    def test_forwarded_proto_ignored_when_proxy_headers_untrusted(
+        self, make_settings: Callable[..., Settings]
+    ) -> None:
+        app = create_app(make_settings(trust_proxy_headers=False))
+        with TestClient(app) as client:
+            response = client.get("/api/health", headers={"X-Forwarded-Proto": "https"})
+        assert response.status_code == 200
+        assert "strict-transport-security" not in response.headers
 
     def test_unhandled_exception_returns_safe_json(self, app: Any) -> None:
         def boom() -> None:
@@ -338,6 +352,86 @@ class TestRateLimiting:
         assert second.status_code == 429
         assert error_body(second)["code"] == "rate_limited"
 
+    def test_uses_last_forwarded_for_entry_as_client_ip(
+        self, make_settings: Callable[..., Settings]
+    ) -> None:
+        app = create_app(make_settings(rate_limit_export_per_minute=1))
+        with TestClient(app) as client:
+            first = client.post(
+                "/api/export/pdf",
+                json={"data": sample_meeting()},
+                headers={"X-Forwarded-For": "198.51.100.1, 203.0.113.7"},
+            )
+            # Spoofing the client-controlled prefix must not create a new bucket.
+            spoofed_prefix = client.post(
+                "/api/export/pdf",
+                json={"data": sample_meeting()},
+                headers={"X-Forwarded-For": "192.0.2.99, 203.0.113.7"},
+            )
+            other_client = client.post(
+                "/api/export/pdf",
+                json={"data": sample_meeting()},
+                headers={"X-Forwarded-For": "203.0.113.8"},
+            )
+        assert first.status_code == 200
+        assert spoofed_prefix.status_code == 429
+        assert other_client.status_code == 200
+
+    def test_invalid_forwarded_for_falls_back_to_direct_client(
+        self, make_settings: Callable[..., Settings]
+    ) -> None:
+        app = create_app(make_settings(rate_limit_export_per_minute=1))
+        with TestClient(app) as client:
+            first = client.post(
+                "/api/export/pdf",
+                json={"data": sample_meeting()},
+                headers={"X-Forwarded-For": "not-an-ip"},
+            )
+            second = client.post(
+                "/api/export/pdf",
+                json={"data": sample_meeting()},
+                headers={"X-Forwarded-For": "also-not-an-ip"},
+            )
+        assert first.status_code == 200
+        assert second.status_code == 429
+
+    def test_forwarded_for_ignored_when_proxy_headers_untrusted(
+        self, make_settings: Callable[..., Settings]
+    ) -> None:
+        app = create_app(
+            make_settings(rate_limit_export_per_minute=1, trust_proxy_headers=False)
+        )
+        with TestClient(app) as client:
+            first = client.post(
+                "/api/export/pdf",
+                json={"data": sample_meeting()},
+                headers={"X-Forwarded-For": "203.0.113.1"},
+            )
+            second = client.post(
+                "/api/export/pdf",
+                json={"data": sample_meeting()},
+                headers={"X-Forwarded-For": "203.0.113.2"},
+            )
+        assert first.status_code == 200
+        assert second.status_code == 429
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("203.0.113.9", "203.0.113.9"),
+            (" 203.0.113.9 ", "203.0.113.9"),
+            ("203.0.113.9:443", "203.0.113.9"),
+            ("[2001:db8::1]:443", "2001:db8::1"),
+            ("2001:db8::1", "2001:db8::1"),
+            ('"203.0.113.5"', "203.0.113.5"),
+            ("unknown", None),
+            ("", None),
+            ("[2001:db8::1", None),
+        ],
+    )
+    def test_parse_forwarded_ip(self, raw: str, expected: str | None) -> None:
+        assert _parse_forwarded_ip(raw) == expected
+
 
 class TestBodySizeLimit:
     def test_oversized_body_rejected(self, make_settings: Callable[..., Settings]) -> None:
@@ -355,6 +449,37 @@ class TestBodySizeLimit:
         app.state.llm = StubLLM()
         with TestClient(app) as client:
             response = client.post("/api/analyze", json={"notes": "hello"})
+        assert response.status_code == 200
+
+    def test_oversized_chunked_body_without_content_length_is_rejected(
+        self, make_settings: Callable[..., Settings]
+    ) -> None:
+        app = create_app(make_settings(max_request_bytes=2048))
+        chunks = (b"x" * 1024 for _ in range(4))
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/analyze",
+                content=chunks,
+                headers={"Content-Type": "application/json"},
+            )
+        assert response.status_code == 413
+        error = error_body(response)
+        assert error["code"] == "payload_too_large"
+        assert response.headers["x-request-id"]
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["connection"] == "close"
+
+    def test_chunked_body_under_limit_is_processed(
+        self, make_settings: Callable[..., Settings]
+    ) -> None:
+        app = create_app(make_settings(max_request_bytes=2048))
+        app.state.llm = StubLLM()
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/analyze",
+                content=(b'{"notes": "hello"}',),
+                headers={"Content-Type": "application/json"},
+            )
         assert response.status_code == 200
 
 
